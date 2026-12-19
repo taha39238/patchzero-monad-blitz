@@ -1,0 +1,10 @@
+{
+  "name": "PatchZero 3D — Monad Blitz Arena",
+  "short_name": "PatchZero",
+  "description": "128.000+ 3B Atık Adası Çok Oyunculu Vakum Arenası (Monad Testnet)",
+  "start_url": "/join",
+  "display": "fullscreen",
+  "orientation": "any",
+  "background_color": "#141618",
+  "theme_color": "#141618"
+}
