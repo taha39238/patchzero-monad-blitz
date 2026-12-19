@@ -530,16 +530,14 @@ export function StageView({ appInfo, onSwitchToPlay, onGoHome }: StageViewProps)
                   >
                     <span className="pill-dot" style={{ background: p.color }} />
                     <span className="pill-name">{p.name}</span>
-                    {appInfo.isHostAllowed && (
-                      <button
-                        type="button"
-                        className="pill-kick"
-                        aria-label={`${p.name} çıkar`}
-                        onClick={() => void triggerRoomOp("kick", { id: p.id })}
-                      >
-                        <X size={13} />
-                      </button>
-                    )}
+                    <button
+                      type="button"
+                      className="pill-kick"
+                      aria-label={`${p.name} çıkar`}
+                      onClick={() => void triggerRoomOp("kick", { id: p.id })}
+                    >
+                      <X size={13} />
+                    </button>
                   </div>
                 ))}
               </div>
@@ -586,57 +584,53 @@ export function StageView({ appInfo, onSwitchToPlay, onGoHome }: StageViewProps)
             </div>
 
             <div className="kahoot-dock-right">
-              {appInfo.isHostAllowed && (
-                <>
-                  {hostBalanceMon !== null && (
-                    <button
-                      type="button"
-                      className="btn btn-ghost btn-xs tabular-num"
-                      disabled={faucetBusy}
-                      title="Günlük +1 Testnet MON iste"
-                      onClick={() => void triggerHostFaucet()}
-                    >
-                      <Coins size={13} color="#eab308" />
-                      <span>{faucetBusy ? "İsteniyor..." : `Host: ${hostBalanceMon} MON (+1)`}</span>
-                    </button>
-                  )}
-                  <button
-                    type="button"
-                    className="btn btn-ghost btn-xs"
-                    onClick={() => void triggerRoomOp("settings", { locked: !room?.locked })}
-                  >
-                    {room?.locked ? <Lock size={13} color="#eab308" /> : <Unlock size={13} />}
-                    <span>{room?.locked ? "Kilitli" : "Kilitle"}</span>
-                  </button>
-                  <button
-                    type="button"
-                    className="btn btn-ghost btn-xs"
-                    disabled={hostBusy !== null}
-                    onClick={() => void triggerRoomOp("add-bots", { count: 8 })}
-                  >
-                    <UserPlus size={13} />
-                    <span>+8 Demo Bot</span>
-                  </button>
-                  <button
-                    type="button"
-                    className="btn btn-ghost btn-xs"
-                    disabled={hostBusy !== null}
-                    onClick={() => void triggerRoomOp("create", { durationSec: room?.roundDurationSec ?? 180 })}
-                  >
-                    <RefreshCw size={13} />
-                    <span>Yeni PIN</span>
-                  </button>
-                  <button
-                    type="button"
-                    className="btn btn-cream kahoot-start-btn"
-                    disabled={hostBusy !== null}
-                    onClick={() => void triggerRoomOp("start")}
-                  >
-                    <Play size={16} />
-                    <span>OYUNU BAŞLAT</span>
-                  </button>
-                </>
+              {appInfo.isHostAllowed && hostBalanceMon !== null && (
+                <button
+                  type="button"
+                  className="btn btn-ghost btn-xs tabular-num"
+                  disabled={faucetBusy}
+                  title="Günlük +1 Testnet MON iste"
+                  onClick={() => void triggerHostFaucet()}
+                >
+                  <Coins size={13} color="#eab308" />
+                  <span>{faucetBusy ? "İsteniyor..." : `Host: ${hostBalanceMon} MON (+1)`}</span>
+                </button>
               )}
+              <button
+                type="button"
+                className="btn btn-ghost btn-xs"
+                onClick={() => void triggerRoomOp("settings", { locked: !room?.locked })}
+              >
+                {room?.locked ? <Lock size={13} color="#eab308" /> : <Unlock size={13} />}
+                <span>{room?.locked ? "Kilitli" : "Kilitle"}</span>
+              </button>
+              <button
+                type="button"
+                className="btn btn-ghost btn-xs"
+                disabled={hostBusy !== null}
+                onClick={() => void triggerRoomOp("add-bots", { count: 8 })}
+              >
+                <UserPlus size={13} />
+                <span>+8 Demo Bot</span>
+              </button>
+              <button
+                type="button"
+                className="btn btn-ghost btn-xs"
+                disabled={hostBusy !== null}
+                onClick={() => void triggerRoomOp("create", { durationSec: room?.roundDurationSec ?? 180 })}
+              >
+                <RefreshCw size={13} />
+                <span>Yeni PIN</span>
+              </button>
+              <button
+                type="button"
+                className="btn btn-cream kahoot-start-btn"
+                disabled={hostBusy !== null}
+                onClick={() => void triggerRoomOp("start")}
+              >
+                <Play size={16} />
+                <span>OYUNU BAŞLAT</span>
+              </button>
             </div>
           </div>
         </div>
@@ -737,6 +731,15 @@ export function StageView({ appInfo, onSwitchToPlay, onGoHome }: StageViewProps)
 
             {drawerOpen && (
               <div className="stage-host-drawer">
+                <button
+                  type="button"
+                  className="btn btn-ok btn-xs"
+                  disabled={hostBusy !== null}
+                  onClick={() => void triggerRoomOp("finish")}
+                >
+                  <Trophy size={13} />
+                  <span>Maçı Bitir &amp; Podyuma Geç</span>
+                </button>
                 {appInfo.isHostAllowed && (
                   <>
                     {hostBalanceMon !== null && (
@@ -758,15 +761,6 @@ export function StageView({ appInfo, onSwitchToPlay, onGoHome }: StageViewProps)
                     >
                       <Zap size={13} />
                       <span>{burstBusy ? "Gönderiliyor..." : "12x Çok-Cüzdanlı Paralel Swarm"}</span>
-                    </button>
-                    <button
-                      type="button"
-                      className="btn btn-ok btn-xs"
-                      disabled={hostBusy !== null}
-                      onClick={() => void triggerRoomOp("finish")}
-                    >
-                      <Trophy size={13} />
-                      <span>Maçı Bitir &amp; Podyuma Geç</span>
                     </button>
                     <button
                       type="button"
@@ -1184,28 +1178,24 @@ export function StageView({ appInfo, onSwitchToPlay, onGoHome }: StageViewProps)
                 <Home size={14} />
                 <span>Ana Sayfa</span>
               </button>
-              {appInfo.isHostAllowed && (
-                <>
-                  <button
-                    type="button"
-                    className="btn btn-khaki"
-                    disabled={hostBusy !== null}
-                    onClick={() => void triggerRoomOp("reset", { keepPlayers: true })}
-                  >
-                    <RefreshCw size={14} />
-                    <span>Aynı Ekiple Yeni Maç</span>
-                  </button>
-                  <button
-                    type="button"
-                    className="btn btn-cream"
-                    disabled={hostBusy !== null}
-                    onClick={() => void triggerRoomOp("reset", { keepPlayers: false })}
-                  >
-                    <Play size={14} />
-                    <span>Yeni QR &amp; PIN Lobi Aç</span>
-                  </button>
-                </>
-              )}
+              <button
+                type="button"
+                className="btn btn-khaki"
+                disabled={hostBusy !== null}
+                onClick={() => void triggerRoomOp("reset", { keepPlayers: true })}
+              >
+                <RefreshCw size={14} />
+                <span>Aynı Ekiple Yeni Maç</span>
+              </button>
+              <button
+                type="button"
+                className="btn btn-cream"
+                disabled={hostBusy !== null}
+                onClick={() => void triggerRoomOp("reset", { keepPlayers: false })}
+              >
+                <Play size={14} />
+                <span>Yeni QR &amp; PIN Lobi Aç</span>
+              </button>
             </div>
           </div>
         </div>

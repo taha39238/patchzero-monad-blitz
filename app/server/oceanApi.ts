@@ -1629,13 +1629,6 @@ export function createOceanApiMiddleware() {
         res.end();
         return true;
       }
-      const env = loadEnv();
-      if (!isHostAuthorized(req, env)) {
-        res.statusCode = 403;
-        res.setHeader("Content-Type", "application/json");
-        res.end(JSON.stringify({ error: "Yalnızca oda yöneticisi" }));
-        return true;
-      }
       const body = await readJsonBody(req).catch(() => ({}));
       if (urlPath === "/api/room/create") {
         const dur = typeof body.durationSec === "number" ? body.durationSec : undefined;

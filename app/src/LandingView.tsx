@@ -113,7 +113,7 @@ export function LandingView({ appInfo, onNavigate }: LandingViewProps) {
 
   const handleHostRoom = async () => {
     soundEngine.unlock();
-    if (!appInfo.isHostAllowed) {
+    if (room && room.phase !== "PODIUM" && room.playerCount > 0) {
       onNavigate("/stage");
       return;
     }
@@ -372,9 +372,9 @@ export function LandingView({ appInfo, onNavigate }: LandingViewProps) {
                   <div style={{ fontWeight: 700, fontSize: 13.5 }}>
                     {hostCreating
                       ? "Oda Açılıyor..."
-                      : appInfo.isHostAllowed
-                        ? "Yeni Oda Kur (Yönetici / Sahne)"
-                        : "Canlı Sahneyi İzle"}
+                      : room && room.phase === "LOBBY" && room.playerCount > 0
+                        ? "Sahneyi Aç & Oyunu Başlat"
+                        : "Yeni Oda Kur (Yönetici / Sahne)"}
                   </div>
                   <div style={{ fontSize: 11.5, color: "#d4dbc6", fontWeight: 400 }}>
                     Dev QR &amp; PIN ekranını aç, oyuncuları topla ve başlat

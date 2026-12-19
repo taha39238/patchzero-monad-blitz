@@ -59,10 +59,6 @@ function AppContent() {
           setLoadError("Kontrat adresi yapılandırılmadı");
         } else {
           setAppInfo(info);
-          if (parseRoute(window.location.pathname) === "stage" && !info.isHostAllowed) {
-            window.history.replaceState({}, "", "/join");
-            setRoute("play");
-          }
         }
       })
       .catch((err) => setLoadError(err instanceof Error ? err.message : String(err)));
@@ -71,26 +67,15 @@ function AppContent() {
   useEffect(() => {
     const onPop = () => {
       const next = parseRoute(window.location.pathname);
-      if (next === "stage" && appInfo && !appInfo.isHostAllowed) {
-        window.history.replaceState({}, "", "/join");
-        setRoute("play");
-        return;
-      }
       setRoute(next);
     };
     window.addEventListener("popstate", onPop);
     return () => window.removeEventListener("popstate", onPop);
-  }, [appInfo]);
+  }, []);
 
   const navigate = (targetUrl: string) => {
     const parsed = new URL(targetUrl, window.location.origin);
-    let next = parseRoute(parsed.pathname);
-    if (next === "stage" && appInfo && !appInfo.isHostAllowed) {
-      next = "play";
-      window.history.pushState({}, "", "/join");
-      setRoute(next);
-      return;
-    }
+    const next = parseRoute(parsed.pathname);
     window.history.pushState({}, "", `${parsed.pathname}${parsed.search}`);
     setRoute(next);
   };
@@ -116,7 +101,7 @@ function AppContent() {
         </div>
       ) : route === "landing" ? (
         <LandingView appInfo={appInfo} onNavigate={navigate} />
-      ) : route === "play" || !appInfo.isHostAllowed ? (
+      ) : route === "play" ? (
         <PlayView appInfo={appInfo} onGoHome={() => navigate("/")} />
       ) : (
         <StageView
