@@ -1,5 +1,10 @@
 export const APP_BRAND_NAME = "PATCHZERO";
 
+export const DEFAULT_SPONSOR_NAME = "Monad Blitz";
+export const PLATFORM_FEE_PCT = 10;
+export const DEFAULT_NATURE_PCT = 65;
+export const DEFAULT_WINNERS_PCT = 25;
+
 export const NATURE_FUND_NAME = "Doğa & Ağaçlandırma Fonu";
 export const NATURE_FUND_FULL_LABEL =
   "Doğa & Ağaçlandırma Fonu (GreenImpact Treasury - Testnet Simülasyonu)";

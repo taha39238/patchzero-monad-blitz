@@ -3,15 +3,18 @@ pragma solidity ^0.8.28;
 
 import {MiniERC721, OnChainCodec} from "./MiniERC721.sol";
 
-/// @title PatchZeroArena — Parallel EVM 204.8K Trash Island Arena & GreenImpact Treasury
+/// @title PatchZeroArena — Parallel EVM 204.8K Trash Island Arena & Sponsored Impact Escrow
 /// @notice Zero-contention parallel state across 256 independent 16x16 spatial chunks (204,800 units):
 ///         - Hot path (`commitCleanup`) writes ONLY disjoint chunk slots + 1-slot packed caller state.
 ///         - Enforces on-chain per-commit cap (`MAX_UNITS_PER_COMMIT`) and spatial velocity anti-teleport.
 ///         - Rewards intra-block contested sector captures (`SECTOR_CAPTURE_BONUS`) and contiguous adjacency
 ///           sweeps (`ADJACENT_CHAIN_BONUS`), plus zero-revert `MicroAssist` when chunks are already full.
 ///         - Tracks persistent on-chain `lifetimeStats` & `getActivityTier()` directly on Monad.
-///         - Automatic round split: 20% to GreenImpact Treasury, 80% to 1st-place MVP with optional
-///           atomic 0%-100% extra donation on claim + 100% on-chain Base64 SVG ERC-721 Trophies.
+///         - Sponsor-funded Play-to-Unlock model: players pay 0 MON; sponsors lock MON via `sponsorRound()`
+///           and compete for the island's live 3D central tower nameplate (`topSponsor`).
+///         - Proportional target unlock + automatic rollover + 3-way split on finalize:
+///           10% Platform & Gas Treasury, 65% default (min 50%) GreenImpact Treasury, 25% Top-3 players
+///           + 100% on-chain Base64 SVG ERC-721 Trophy minted to #1 MVP.
 contract PatchZeroArena is MiniERC721 {
     using OnChainCodec for uint256;
 
@@ -26,8 +29,14 @@ contract PatchZeroArena is MiniERC721 {
 
     string public constant NATURE_FUND_LABEL =
         "Doga & Agaclandirma Fonu (GreenImpact Treasury - Testnet Simulasyonu)";
-    uint16 public constant NATURE_FUND_BPS = 2000; // 20% automatic eco allocation per round
+    uint16 public constant PLATFORM_FEE_BPS = 1000; // 10% protocol & free-gas treasury
+    uint16 public constant DEFAULT_NATURE_FUND_BPS = 6500; // 65% default eco allocation (25% -> Top-3)
+    uint16 public constant NATURE_FUND_BPS = 6500;
+    uint16 public constant MIN_NATURE_FUND_BPS = 5000; // Min 50% eco allocation (anti-gambling guard)
+    uint16 public constant MAX_NATURE_FUND_BPS = 9000; // Max 90% eco allocation (10% platform + 90% nature)
     uint16 public constant BPS_DENOMINATOR = 10_000;
+    uint256 public constant DEFAULT_TARGET_UNITS = 2000;
+    uint256 public constant MAX_SPONSOR_NAME_BYTES = 24;
 
     error InvalidChunk(uint16 chunkId);
     error ZeroUnits();
@@ -41,6 +50,8 @@ contract PatchZeroArena is MiniERC721 {
     error TransferFailed();
     error InvalidTreasury();
     error InvalidDonationBps(uint16 donateBps);
+    error InvalidNatureBps(uint16 natureBps);
+    error SponsorNameTooLong(uint256 length, uint256 maxLength);
     error NotRoundWinner();
 
     /// @dev Packed into ONE 256-bit storage slot per (round, player).
@@ -83,6 +94,14 @@ contract PatchZeroArena is MiniERC721 {
         address mvp;
     }
 
+    struct RoundSponsorState {
+        uint256 platformShareWei;
+        uint16 natureFundBps;
+        uint256 targetUnits;
+        address topSponsor;
+        uint256 topSponsorWei;
+    }
+
     struct TrophySnapshot {
         uint256 roundId;
         uint64 startBlock;
@@ -95,12 +114,14 @@ contract PatchZeroArena is MiniERC721 {
 
     address public immutable stageCoordinator;
     address public immutable greenImpactTreasury;
+    address public immutable platformTreasury;
 
     uint256 public roundId;
     uint256 public tokenCount;
     uint256 public totalReservedRewardsWei;
     uint256 public totalNatureFundWei;
     uint256 public totalVoluntaryDonationsWei;
+    uint256 public totalPlatformFeeWei;
 
     mapping(uint256 r => mapping(uint16 chunkId => uint16)) public chunkCleared;
     mapping(uint256 r => mapping(uint16 chunkId => address)) public chunkOwner;
@@ -111,10 +132,23 @@ contract PatchZeroArena is MiniERC721 {
     mapping(address player => string) public captainName;
 
     mapping(uint256 r => RoundSummary) public roundSummaries;
+    mapping(uint256 r => RoundSponsorState) public roundSponsorStates;
+    mapping(uint256 r => mapping(address sponsor => uint256)) public roundSponsorTotal;
+    mapping(uint256 r => mapping(address sponsor => string)) public roundSponsorLabel;
+    mapping(uint256 r => string) public roundTopSponsorName;
+    mapping(uint256 r => address[3]) internal _roundWinners;
+    mapping(uint256 r => uint256[3]) internal _roundWinnerPrizes;
     mapping(uint256 tokenId => TrophySnapshot) internal _trophies;
 
     event RoundStarted(uint256 indexed roundId, uint64 startBlock, uint64 endBlock, uint256 bountyWei);
     event BountyFunded(uint256 indexed roundId, address indexed funder, uint256 amountWei, uint256 newRoundPoolWei);
+    event TopSponsorChanged(
+        uint256 indexed roundId,
+        address indexed sponsor,
+        string sponsorName,
+        uint256 sponsorTotalWei,
+        uint256 newRoundPoolWei
+    );
     event ChunkCleaned(
         uint256 indexed roundId,
         uint16 indexed chunkId,
@@ -142,6 +176,12 @@ contract PatchZeroArena is MiniERC721 {
         uint256 amountWei,
         uint256 cumulativeNatureFundWei
     );
+    event PlatformFeeAllocated(
+        uint256 indexed roundId,
+        address indexed platformTreasury,
+        uint256 amountWei,
+        uint256 cumulativePlatformFeeWei
+    );
     event VoluntaryDonation(
         uint256 indexed roundId,
         address indexed donor,
@@ -156,11 +196,35 @@ contract PatchZeroArena is MiniERC721 {
         uint256 donatedWei
     );
 
-    constructor(address _greenImpactTreasury) payable MiniERC721("PatchZero Island Trophy", "PATCH") {
-        if (_greenImpactTreasury == address(0)) revert InvalidTreasury();
+    constructor(
+        address _greenImpactTreasury,
+        address _platformTreasury,
+        string memory _initialSponsorName,
+        uint256 _initialTargetUnits
+    ) payable MiniERC721("PatchZero Island Trophy", "PATCH") {
+        if (_greenImpactTreasury == address(0) || _platformTreasury == address(0)) revert InvalidTreasury();
+        if (bytes(_initialSponsorName).length > MAX_SPONSOR_NAME_BYTES) {
+            revert SponsorNameTooLong(bytes(_initialSponsorName).length, MAX_SPONSOR_NAME_BYTES);
+        }
         greenImpactTreasury = _greenImpactTreasury;
+        platformTreasury = _platformTreasury;
         stageCoordinator = msg.sender;
-        _startRound(1, msg.value);
+
+        uint256 initTarget = (_initialTargetUnits > 0 && _initialTargetUnits <= TOTAL_ISLAND_UNITS)
+            ? _initialTargetUnits
+            : DEFAULT_TARGET_UNITS;
+        string memory initLabel = bytes(_initialSponsorName).length > 0 ? _initialSponsorName : "Monad Blitz";
+
+        _startRound(1, msg.value, DEFAULT_NATURE_FUND_BPS, initTarget, initLabel);
+
+        if (msg.value > 0) {
+            roundSponsorTotal[1][msg.sender] = msg.value;
+            roundSponsorLabel[1][msg.sender] = initLabel;
+            RoundSponsorState storage sp = roundSponsorStates[1];
+            sp.topSponsor = msg.sender;
+            sp.topSponsorWei = msg.value;
+            emit TopSponsorChanged(1, msg.sender, initLabel, msg.value, msg.value);
+        }
     }
 
     function _applySpatialRules(PlayerState memory ps, uint16 chunkId)
@@ -276,13 +340,68 @@ contract PatchZeroArena is MiniERC721 {
         return dr > dc ? dr : dc;
     }
 
-    /// @notice Anyone (e.g., spectators scanning the QR) can boost the live round bounty pool.
+    /// @notice Sponsor an active round to lock MON in escrow and compete for the central 3D tower nameplate.
+    function sponsorRound(
+        uint256 targetRound,
+        string calldata sponsorLabel,
+        uint16 customNatureBps,
+        uint256 customTargetUnits
+    ) external payable {
+        _applySponsorFunding(targetRound, sponsorLabel, customNatureBps, customTargetUnits);
+    }
+
+    /// @notice Anyone can boost the live round sponsor pool (backward-compatible entrypoint).
     function fundBounty(uint256 targetRound) external payable {
+        _applySponsorFunding(targetRound, "", 0, 0);
+    }
+
+    function _applySponsorFunding(
+        uint256 targetRound,
+        string memory sponsorLabel,
+        uint16 customNatureBps,
+        uint256 customTargetUnits
+    ) internal {
         if (msg.value == 0) revert ZeroValue();
+        if (bytes(sponsorLabel).length > MAX_SPONSOR_NAME_BYTES) {
+            revert SponsorNameTooLong(bytes(sponsorLabel).length, MAX_SPONSOR_NAME_BYTES);
+        }
+        if (
+            customNatureBps != 0 &&
+            (customNatureBps < MIN_NATURE_FUND_BPS || customNatureBps > MAX_NATURE_FUND_BPS)
+        ) {
+            revert InvalidNatureBps(customNatureBps);
+        }
+
         uint256 r = targetRound == 0 ? roundId : targetRound;
         RoundSummary storage rs = roundSummaries[r];
         if (rs.finalized) revert RoundNotFinalized(r);
+
         rs.bountyWei += msg.value;
+        uint256 newTotal = roundSponsorTotal[r][msg.sender] + msg.value;
+        roundSponsorTotal[r][msg.sender] = newTotal;
+        if (bytes(sponsorLabel).length > 0) {
+            roundSponsorLabel[r][msg.sender] = sponsorLabel;
+        }
+
+        RoundSponsorState storage sp = roundSponsorStates[r];
+        if (newTotal > sp.topSponsorWei) {
+            sp.topSponsor = msg.sender;
+            sp.topSponsorWei = newTotal;
+            string memory resolved = bytes(sponsorLabel).length > 0
+                ? sponsorLabel
+                : (bytes(roundSponsorLabel[r][msg.sender]).length > 0
+                    ? roundSponsorLabel[r][msg.sender]
+                    : "PatchZero Sponsor");
+            roundTopSponsorName[r] = resolved;
+            if (customNatureBps != 0) {
+                sp.natureFundBps = customNatureBps;
+            }
+            if (customTargetUnits > 0 && customTargetUnits <= TOTAL_ISLAND_UNITS) {
+                sp.targetUnits = customTargetUnits;
+            }
+            emit TopSponsorChanged(r, msg.sender, resolved, newTotal, rs.bountyWei);
+        }
+
         emit BountyFunded(r, msg.sender, msg.value, rs.bountyWei);
     }
 
@@ -306,13 +425,44 @@ contract PatchZeroArena is MiniERC721 {
         if (!ok) revert TransferFailed();
     }
 
+    function _considerTop3(
+        address[3] memory topP,
+        uint256[3] memory topU,
+        address candidate,
+        uint256 u
+    ) internal pure {
+        if (candidate == address(0) || u == 0) return;
+        for (uint256 k = 0; k < 3; k++) {
+            if (topP[k] == candidate) {
+                if (u <= topU[k]) return;
+                topU[k] = u;
+                while (k > 0 && topU[k] > topU[k - 1]) {
+                    (topU[k], topU[k - 1]) = (topU[k - 1], topU[k]);
+                    (topP[k], topP[k - 1]) = (topP[k - 1], topP[k]);
+                    k--;
+                }
+                return;
+            }
+        }
+        if (u <= topU[2]) return;
+        topP[2] = candidate;
+        topU[2] = u;
+        for (uint256 k = 2; k > 0; k--) {
+            if (topU[k] > topU[k - 1]) {
+                (topU[k], topU[k - 1]) = (topU[k - 1], topU[k]);
+                (topP[k], topP[k - 1]) = (topP[k - 1], topP[k]);
+            } else {
+                break;
+            }
+        }
+    }
+
     function _collectRoundOutcome(uint256 r)
         internal
         view
-        returns (uint256 totalUnits, uint16 completed, bytes32[8] memory packed, address mvp)
+        returns (uint256 totalUnits, uint16 completed, bytes32[8] memory packed, address[3] memory topPlayers)
     {
-        mvp = address(0);
-        uint256 bestUnits = 0;
+        uint256[3] memory topUnits;
 
         for (uint16 i = 0; i < CHUNK_COUNT; i++) {
             uint16 c = chunkCleared[r][i];
@@ -332,41 +482,167 @@ contract PatchZeroArena is MiniERC721 {
             {
                 address co = chunkOwner[r][i];
                 if (co != address(0)) {
-                    uint256 u = players[r][co].eligibleUnits;
-                    if (u > bestUnits) {
-                        bestUnits = u;
-                        mvp = co;
-                    }
+                    _considerTop3(topPlayers, topUnits, co, players[r][co].eligibleUnits);
                 }
             }
             {
                 address clPlayer = chunkLeader[r][i].player;
                 if (clPlayer != address(0)) {
-                    uint256 u = players[r][clPlayer].eligibleUnits;
-                    if (u > bestUnits) {
-                        bestUnits = u;
-                        mvp = clPlayer;
-                    }
+                    _considerTop3(topPlayers, topUnits, clPlayer, players[r][clPlayer].eligibleUnits);
                 }
             }
         }
     }
 
-    /// @notice Finalize the active round, automatically split 20% to GreenImpact Treasury and 80% to the 1st-place winner,
-    ///         mint an on-chain Base64 SVG Trophy NFT to the MVP, and immediately start the next round.
-    ///         Empty rounds (`totalUnits == 0`) roll over the bounty without minting an empty Trophy NFT.
+    function _assignTop3Prizes(uint256 r, uint256 winnerPoolWei, address[3] memory topPlayers)
+        internal
+        returns (uint256 allocatedWinnerWei)
+    {
+        uint256 winnerCount = 0;
+        for (uint256 i = 0; i < 3; i++) {
+            if (topPlayers[i] != address(0)) winnerCount++;
+        }
+        if (winnerCount == 0 || winnerPoolWei == 0) {
+            _roundWinners[r] = topPlayers;
+            return 0;
+        }
+
+        uint256[3] memory prizes;
+        if (winnerCount >= 3) {
+            prizes[0] = (winnerPoolWei * 5000) / BPS_DENOMINATOR;
+            prizes[1] = (winnerPoolWei * 3333) / BPS_DENOMINATOR;
+            prizes[2] = winnerPoolWei - prizes[0] - prizes[1];
+        } else if (winnerCount == 2) {
+            prizes[0] = (winnerPoolWei * 6000) / BPS_DENOMINATOR;
+            prizes[1] = winnerPoolWei - prizes[0];
+        } else {
+            prizes[0] = winnerPoolWei;
+        }
+
+        _roundWinners[r] = topPlayers;
+        _roundWinnerPrizes[r] = prizes;
+        return winnerPoolWei;
+    }
+
+    struct FinalizeVars {
+        uint256 unlockedWei;
+        uint256 rolloverWei;
+        uint256 platformShareWei;
+        uint256 natureShareWei;
+        uint256 winnerPoolWei;
+        uint256 mintedTokenId;
+    }
+
+    struct RoundOutcome {
+        uint256 totalUnits;
+        uint16 completed;
+        bytes32[8] packed;
+        address[3] topPlayers;
+    }
+
+    function _finalizePopulatedRound(
+        uint256 r,
+        RoundOutcome memory out,
+        uint256 freeBal,
+        string memory carryName
+    ) internal returns (uint256 mintedTokenId) {
+        RoundSummary storage rs = roundSummaries[r];
+        RoundSponsorState storage sp = roundSponsorStates[r];
+        FinalizeVars memory v;
+
+        v.unlockedWei = (sp.targetUnits > 0 && out.totalUnits < sp.targetUnits)
+            ? (freeBal * out.totalUnits) / sp.targetUnits
+            : freeBal;
+        v.rolloverWei = freeBal - v.unlockedWei;
+
+        v.platformShareWei = (v.unlockedWei * PLATFORM_FEE_BPS) / BPS_DENOMINATOR;
+        {
+            uint16 roundNatureBps = sp.natureFundBps >= MIN_NATURE_FUND_BPS
+                ? sp.natureFundBps
+                : DEFAULT_NATURE_FUND_BPS;
+            v.natureShareWei = (v.unlockedWei * roundNatureBps) / BPS_DENOMINATOR;
+        }
+        v.winnerPoolWei = v.unlockedWei - v.platformShareWei - v.natureShareWei;
+
+        v.winnerPoolWei = _assignTop3Prizes(r, v.winnerPoolWei, out.topPlayers);
+        totalReservedRewardsWei += v.winnerPoolWei;
+        totalNatureFundWei += v.natureShareWei;
+        totalPlatformFeeWei += v.platformShareWei;
+
+        mintedTokenId = ++tokenCount;
+        v.mintedTokenId = mintedTokenId;
+        rs.finalized = true;
+        rs.endBlock = uint64(block.number);
+        rs.bountyWei = v.unlockedWei;
+        rs.natureShareWei = v.natureShareWei;
+        rs.winnerPrizeWei = v.winnerPoolWei;
+        sp.platformShareWei = v.platformShareWei;
+        rs.totalEligibleUnits = out.totalUnits;
+        rs.chunksCompleted = out.completed;
+        rs.tokenId = mintedTokenId;
+        rs.mvp = out.topPlayers[0];
+
+        _trophies[mintedTokenId] = TrophySnapshot({
+            roundId: r,
+            startBlock: rs.startBlock,
+            endBlock: rs.endBlock,
+            totalUnits: out.totalUnits,
+            chunksCompleted: out.completed,
+            mvp: out.topPlayers[0],
+            packedLevels: out.packed
+        });
+
+        emit RoundFinalized(
+            r,
+            v.mintedTokenId,
+            out.topPlayers[0],
+            out.totalUnits,
+            out.completed,
+            v.unlockedWei,
+            v.natureShareWei,
+            v.winnerPoolWei
+        );
+        _mintToken(out.topPlayers[0], mintedTokenId);
+
+        _startRound(
+            r + 1,
+            v.rolloverWei,
+            DEFAULT_NATURE_FUND_BPS,
+            DEFAULT_TARGET_UNITS,
+            v.rolloverWei > 0 ? carryName : "Monad Blitz"
+        );
+
+        if (v.natureShareWei > 0) {
+            emit NatureFundAllocated(r, greenImpactTreasury, v.natureShareWei, totalNatureFundWei);
+        }
+        if (v.platformShareWei > 0) {
+            emit PlatformFeeAllocated(r, platformTreasury, v.platformShareWei, totalPlatformFeeWei);
+        }
+        if (v.natureShareWei > 0) {
+            (bool okN,) = greenImpactTreasury.call{value: v.natureShareWei}("");
+            if (!okN) revert TransferFailed();
+        }
+        if (v.platformShareWei > 0) {
+            (bool okP,) = platformTreasury.call{value: v.platformShareWei}("");
+            if (!okP) revert TransferFailed();
+        }
+    }
+
+    /// @notice Finalize the active round: proportionally unlock sponsor pool based on targetUnits,
+    ///         roll over any unreached remainder, split unlocked funds 3-ways (Platform / Nature / Top-3),
+    ///         mint an on-chain Base64 SVG Trophy NFT to #1 MVP, and start the next round.
     function finalizeRound() external returns (uint256 mintedTokenId) {
         uint256 r = roundId;
         RoundSummary storage rs = roundSummaries[r];
 
-        (uint256 totalUnits, uint16 completed, bytes32[8] memory packed, address mvp) =
-            _collectRoundOutcome(r);
+        RoundOutcome memory out;
+        (out.totalUnits, out.completed, out.packed, out.topPlayers) = _collectRoundOutcome(r);
 
         // Permissionless after ROUND_BLOCKS OR >=95% cleaned; stageCoordinator may also close live demo early
         if (
             msg.sender != stageCoordinator &&
             block.number < rs.endBlock &&
-            completed < 243
+            out.completed < 243
         ) {
             revert RoundNotFinalizableYet(uint64(block.number), rs.endBlock);
         }
@@ -376,72 +652,51 @@ contract PatchZeroArena is MiniERC721 {
             ? address(this).balance - totalReservedRewardsWei
             : 0;
 
-        if (totalUnits == 0) {
+        string memory carryName = bytes(roundTopSponsorName[r]).length > 0
+            ? roundTopSponsorName[r]
+            : "Monad Blitz";
+
+        if (out.totalUnits == 0) {
             rs.finalized = true;
             rs.endBlock = uint64(block.number);
             rs.bountyWei = 0;
             rs.natureShareWei = 0;
             rs.winnerPrizeWei = 0;
+            roundSponsorStates[r].platformShareWei = 0;
             rs.totalEligibleUnits = 0;
             rs.chunksCompleted = 0;
             rs.tokenId = 0;
             rs.mvp = address(0);
 
             emit RoundFinalized(r, 0, address(0), 0, 0, 0, 0, 0);
-            _startRound(r + 1, freeBal);
+            _startRound(r + 1, freeBal, DEFAULT_NATURE_FUND_BPS, DEFAULT_TARGET_UNITS, carryName);
             return 0;
         }
 
-        uint256 poolWei = freeBal;
-        uint256 natureShareWei = 0;
-        uint256 winnerShareWei = 0;
-
-        if (poolWei > 0) {
-            natureShareWei = (poolWei * NATURE_FUND_BPS) / BPS_DENOMINATOR;
-            winnerShareWei = poolWei - natureShareWei;
-            totalReservedRewardsWei += winnerShareWei;
-            totalNatureFundWei += natureShareWei;
-        }
-
-        mintedTokenId = ++tokenCount;
-        rs.finalized = true;
-        rs.endBlock = uint64(block.number);
-        rs.bountyWei = poolWei;
-        rs.natureShareWei = natureShareWei;
-        rs.winnerPrizeWei = winnerShareWei;
-        rs.totalEligibleUnits = totalUnits;
-        rs.chunksCompleted = completed;
-        rs.tokenId = mintedTokenId;
-        rs.mvp = mvp;
-
-        _trophies[mintedTokenId] = TrophySnapshot({
-            roundId: r,
-            startBlock: rs.startBlock,
-            endBlock: rs.endBlock,
-            totalUnits: totalUnits,
-            chunksCompleted: completed,
-            mvp: mvp,
-            packedLevels: packed
-        });
-
-        emit RoundFinalized(r, mintedTokenId, mvp, totalUnits, completed, poolWei, natureShareWei, winnerShareWei);
-        _mintToken(mvp, mintedTokenId);
-
-        _startRound(r + 1, 0);
-
-        if (natureShareWei > 0) {
-            emit NatureFundAllocated(r, greenImpactTreasury, natureShareWei, totalNatureFundWei);
-            (bool ok,) = greenImpactTreasury.call{value: natureShareWei}("");
-            if (!ok) revert TransferFailed();
-        }
+        return _finalizePopulatedRound(r, out, freeBal, carryName);
     }
 
-    /// @notice Pull-based winner reward claim (0% extra donation).
+    function _winnerPrizeInfo(uint256 targetRound, address player)
+        internal
+        view
+        returns (bool isWinner, uint256 prizeWei)
+    {
+        address[3] storage w = _roundWinners[targetRound];
+        uint256[3] storage p = _roundWinnerPrizes[targetRound];
+        for (uint256 i = 0; i < 3; i++) {
+            if (w[i] == player && player != address(0)) {
+                return (true, p[i]);
+            }
+        }
+        return (false, 0);
+    }
+
+    /// @notice Pull-based Top-3 winner reward claim (0% extra donation).
     function claimReward(uint256 targetRound) external returns (uint256 payout) {
         (payout,) = _claimReward(targetRound, 0);
     }
 
-    /// @notice Pull-based winner reward claim with atomic voluntary donation slider (0..10000 bps -> GreenImpact Treasury).
+    /// @notice Pull-based Top-3 winner reward claim with atomic voluntary donation slider (0..10000 bps -> GreenImpact Treasury).
     function claimRewardWithDonation(
         uint256 targetRound,
         uint16 donateBps
@@ -458,9 +713,9 @@ contract PatchZeroArena is MiniERC721 {
         RoundSummary storage rs = roundSummaries[targetRound];
         if (!rs.finalized) revert RoundNotFinalized(targetRound);
         if (hasClaimed[targetRound][msg.sender]) revert AlreadyClaimed();
-        if (msg.sender != rs.mvp) revert NotRoundWinner();
 
-        uint256 gross = rs.winnerPrizeWei;
+        (bool isWinner, uint256 gross) = _winnerPrizeInfo(targetRound, msg.sender);
+        if (!isWinner) revert NotRoundWinner();
         if (gross == 0) revert NothingToClaim();
 
         extraDonationWei = (gross * donateBps) / BPS_DENOMINATOR;
@@ -500,8 +755,17 @@ contract PatchZeroArena is MiniERC721 {
 
     function claimableOf(uint256 targetRound, address player) external view returns (uint256) {
         RoundSummary storage rs = roundSummaries[targetRound];
-        if (!rs.finalized || hasClaimed[targetRound][player] || player != rs.mvp) return 0;
-        return rs.winnerPrizeWei;
+        if (!rs.finalized || hasClaimed[targetRound][player]) return 0;
+        (, uint256 prizeWei) = _winnerPrizeInfo(targetRound, player);
+        return prizeWei;
+    }
+
+    function getRoundWinners(uint256 targetRound)
+        external
+        view
+        returns (address[3] memory winners, uint256[3] memory prizes)
+    {
+        return (_roundWinners[targetRound], _roundWinnerPrizes[targetRound]);
     }
 
     /// @notice Direct on-chain activity receipt readable by any Monad contract or indexer.
@@ -544,24 +808,18 @@ contract PatchZeroArena is MiniERC721 {
         uint256 totalVoluntaryDonationsWei;
     }
 
-    function getArenaSnapshot() external view returns (ArenaSnapshot memory snap) {
-        uint256 r = roundId;
-        RoundSummary storage rs = roundSummaries[r];
-        snap.currentRound = r;
-        snap.startBlock = rs.startBlock;
-        snap.endBlock = rs.endBlock;
-        snap.currentBlock = uint64(block.number);
+    struct SponsorSnapshot {
+        address platformTreasury;
+        uint16 platformFeeBps;
+        uint256 totalPlatformFeeWei;
+        address topSponsor;
+        uint256 topSponsorWei;
+        string topSponsorName;
+        uint256 targetUnits;
+        uint16 natureFundBps;
+    }
 
-        uint256 freeBal = address(this).balance > totalReservedRewardsWei
-            ? address(this).balance - totalReservedRewardsWei
-            : 0;
-        snap.bountyWei = rs.bountyWei > freeBal ? rs.bountyWei : freeBal;
-        snap.lastTokenId = tokenCount;
-        snap.greenImpactTreasury = greenImpactTreasury;
-        snap.natureFundBps = NATURE_FUND_BPS;
-        snap.totalNatureFundWei = totalNatureFundWei;
-        snap.totalVoluntaryDonationsWei = totalVoluntaryDonationsWei;
-
+    function _fillChunkSnapshot(uint256 r, ArenaSnapshot memory snap) internal view {
         uint256 sumUnits = 0;
         uint16 done = 0;
         for (uint16 i = 0; i < CHUNK_COUNT; i++) {
@@ -575,6 +833,41 @@ contract PatchZeroArena is MiniERC721 {
         }
         snap.totalClearedUnits = sumUnits;
         snap.chunksCompleted = done;
+    }
+
+    function getArenaSnapshot() external view returns (ArenaSnapshot memory snap) {
+        uint256 r = roundId;
+        RoundSummary storage rs = roundSummaries[r];
+        RoundSponsorState storage sp = roundSponsorStates[r];
+        snap.currentRound = r;
+        snap.startBlock = rs.startBlock;
+        snap.endBlock = rs.endBlock;
+        snap.currentBlock = uint64(block.number);
+
+        uint256 freeBal = address(this).balance > totalReservedRewardsWei
+            ? address(this).balance - totalReservedRewardsWei
+            : 0;
+        snap.bountyWei = rs.bountyWei > freeBal ? rs.bountyWei : freeBal;
+        snap.lastTokenId = tokenCount;
+        snap.greenImpactTreasury = greenImpactTreasury;
+        snap.natureFundBps = sp.natureFundBps >= MIN_NATURE_FUND_BPS ? sp.natureFundBps : DEFAULT_NATURE_FUND_BPS;
+        snap.totalNatureFundWei = totalNatureFundWei;
+        snap.totalVoluntaryDonationsWei = totalVoluntaryDonationsWei;
+
+        _fillChunkSnapshot(r, snap);
+    }
+
+    function getSponsorSnapshot() external view returns (SponsorSnapshot memory spSnap) {
+        uint256 r = roundId;
+        RoundSponsorState storage sp = roundSponsorStates[r];
+        spSnap.platformTreasury = platformTreasury;
+        spSnap.platformFeeBps = PLATFORM_FEE_BPS;
+        spSnap.totalPlatformFeeWei = totalPlatformFeeWei;
+        spSnap.topSponsor = sp.topSponsor;
+        spSnap.topSponsorWei = sp.topSponsorWei;
+        spSnap.topSponsorName = roundTopSponsorName[r];
+        spSnap.targetUnits = sp.targetUnits;
+        spSnap.natureFundBps = sp.natureFundBps >= MIN_NATURE_FUND_BPS ? sp.natureFundBps : DEFAULT_NATURE_FUND_BPS;
     }
 
     function tokenURI(uint256 tokenId) public view override returns (string memory) {
@@ -636,7 +929,13 @@ contract PatchZeroArena is MiniERC721 {
         );
     }
 
-    function _startRound(uint256 nextRound, uint256 initialBounty) internal {
+    function _startRound(
+        uint256 nextRound,
+        uint256 initialBounty,
+        uint16 natureBps,
+        uint256 targetUnits,
+        string memory defaultSponsorName
+    ) internal {
         roundId = nextRound;
         uint64 sBlk = uint64(block.number);
         uint64 eBlk = sBlk + ROUND_BLOCKS;
@@ -644,12 +943,14 @@ contract PatchZeroArena is MiniERC721 {
         rs.startBlock = sBlk;
         rs.endBlock = eBlk;
         rs.bountyWei = initialBounty;
+        RoundSponsorState storage sp = roundSponsorStates[nextRound];
+        sp.natureFundBps = natureBps;
+        sp.targetUnits = targetUnits;
+        roundTopSponsorName[nextRound] = defaultSponsorName;
         emit RoundStarted(nextRound, sBlk, eBlk, initialBounty);
     }
 
     receive() external payable {
-        uint256 r = roundId;
-        roundSummaries[r].bountyWei += msg.value;
-        emit BountyFunded(r, msg.sender, msg.value, roundSummaries[r].bountyWei);
+        _applySponsorFunding(0, "", 0, 0);
     }
 }

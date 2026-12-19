@@ -28,6 +28,7 @@ import {
   requestWalletRefresh,
   sendExternalBountyFund,
   sendExternalNatureDonation,
+  sendExternalSponsorRound,
   subscribeWalletProviders,
   type DiscoveredWallet,
 } from "./walletManager";
@@ -63,6 +64,14 @@ interface WalletContextValue {
   switchToMonadTestnet: () => Promise<boolean>;
   addMonadNetwork: () => Promise<boolean>;
   fundBountyExternal: (contractAddress: Address, roundId: number, amountMon: string) => Promise<Hex>;
+  sponsorRoundExternal: (
+    contractAddress: Address,
+    roundId: number,
+    sponsorLabel: string,
+    natureBps: number,
+    targetUnits: number,
+    amountMon: string
+  ) => Promise<Hex>;
   donateToNatureFundExternal: (contractAddress: Address, roundId: number, amountMon: string) => Promise<Hex>;
 }
 
@@ -340,6 +349,39 @@ export function WalletProvider({ children }: { children: ReactNode }) {
     [activeWallet, externalAddress, refreshBalance]
   );
 
+  const sponsorRoundExternal = useCallback(
+    async (
+      contractAddress: Address,
+      roundId: number,
+      sponsorLabel: string,
+      natureBps: number,
+      targetUnits: number,
+      amountMon: string
+    ): Promise<Hex> => {
+      if (!activeWallet || !externalAddress) {
+        throw new Error("Önce harici cüzdan bağlayın");
+      }
+      try {
+        const hash = await sendExternalSponsorRound(
+          activeWallet.provider,
+          externalAddress,
+          contractAddress,
+          roundId,
+          sponsorLabel,
+          natureBps,
+          targetUnits,
+          amountMon
+        );
+        setExternalChainId(MONAD_TESTNET_CHAIN_ID);
+        void refreshBalance();
+        return hash;
+      } catch (err) {
+        throw new Error(parseWalletError(err));
+      }
+    },
+    [activeWallet, externalAddress, refreshBalance]
+  );
+
   const donateToNatureFundExternal = useCallback(
     async (contractAddress: Address, roundId: number, amountMon: string): Promise<Hex> => {
       if (!activeWallet || !externalAddress) {
@@ -402,6 +444,7 @@ export function WalletProvider({ children }: { children: ReactNode }) {
         switchToMonadTestnet,
         addMonadNetwork,
         fundBountyExternal,
+        sponsorRoundExternal,
         donateToNatureFundExternal,
       }}
     >

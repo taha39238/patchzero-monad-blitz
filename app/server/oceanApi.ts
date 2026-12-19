@@ -30,6 +30,18 @@ const PREP_ROOT = path.resolve(APP_ROOT, "..");
 const OCEAN_ABI = [
   {
     type: "function",
+    name: "sponsorRound",
+    stateMutability: "payable",
+    inputs: [
+      { name: "targetRound", type: "uint256" },
+      { name: "sponsorLabel", type: "string" },
+      { name: "customNatureBps", type: "uint16" },
+      { name: "customTargetUnits", type: "uint256" },
+    ],
+    outputs: [],
+  },
+  {
+    type: "function",
     name: "commitCleanup",
     stateMutability: "nonpayable",
     inputs: [
@@ -109,6 +121,51 @@ const OCEAN_ABI = [
   },
   {
     type: "function",
+    name: "roundSponsorStates",
+    stateMutability: "view",
+    inputs: [{ name: "r", type: "uint256" }],
+    outputs: [
+      { name: "platformShareWei", type: "uint256" },
+      { name: "natureFundBps", type: "uint16" },
+      { name: "targetUnits", type: "uint256" },
+      { name: "topSponsor", type: "address" },
+      { name: "topSponsorWei", type: "uint256" },
+    ],
+  },
+  {
+    type: "function",
+    name: "getRoundWinners",
+    stateMutability: "view",
+    inputs: [{ name: "targetRound", type: "uint256" }],
+    outputs: [
+      { name: "winners", type: "address[3]" },
+      { name: "prizes", type: "uint256[3]" },
+    ],
+  },
+  {
+    type: "function",
+    name: "getSponsorSnapshot",
+    stateMutability: "view",
+    inputs: [],
+    outputs: [
+      {
+        name: "spSnap",
+        type: "tuple",
+        components: [
+          { name: "platformTreasury", type: "address" },
+          { name: "platformFeeBps", type: "uint16" },
+          { name: "totalPlatformFeeWei", type: "uint256" },
+          { name: "topSponsor", type: "address" },
+          { name: "topSponsorWei", type: "uint256" },
+          { name: "topSponsorName", type: "string" },
+          { name: "targetUnits", type: "uint256" },
+          { name: "natureFundBps", type: "uint16" },
+        ],
+      },
+    ],
+  },
+  {
+    type: "function",
     name: "getArenaSnapshot",
     stateMutability: "view",
     inputs: [],
@@ -145,6 +202,12 @@ const ROUND_FINALIZED_EVENT = parseAbiItem(
 );
 const NATURE_FUND_ALLOCATED_EVENT = parseAbiItem(
   "event NatureFundAllocated(uint256 indexed roundId, address indexed treasury, uint256 amountWei, uint256 cumulativeNatureFundWei)"
+);
+const PLATFORM_FEE_ALLOCATED_EVENT = parseAbiItem(
+  "event PlatformFeeAllocated(uint256 indexed roundId, address indexed platformTreasury, uint256 amountWei, uint256 cumulativePlatformFeeWei)"
+);
+const TOP_SPONSOR_CHANGED_EVENT = parseAbiItem(
+  "event TopSponsorChanged(uint256 indexed roundId, address indexed sponsor, string sponsorName, uint256 sponsorTotalWei, uint256 newRoundPoolWei)"
 );
 const VOLUNTARY_DONATION_EVENT = parseAbiItem(
   "event VoluntaryDonation(uint256 indexed roundId, address indexed donor, uint256 amountWei, uint16 donateBps, uint256 cumulativeNatureFundWei)"
@@ -184,6 +247,8 @@ function resolveContractAddress(env: Record<string, string>): Address | undefine
   const raw = env.PATCHZERO_CONTRACT_ADDRESS || env.OCEAN_REHEARSAL_CONTRACT_ADDRESS || "";
   return /^0x[0-9a-fA-F]{40}$/.test(raw) ? (raw as Address) : undefined;
 }
+
+const DEFAULT_RPC_URL = "https://rpc.ankr.com/monad_testnet";
 
 const FALLBACK_READ_RPCS = [
   "https://rpc.ankr.com/monad_testnet",
@@ -263,7 +328,9 @@ async function sendRawTxSyncWithFallback(
         lastOut = { ok: res.ok, status: res.status, json };
         const errMsg = json.error?.message || "";
         const isRateLimitedOrTransient =
-          res.status === 429 || res.status >= 500 || /rate|limit|timeout/i.test(errMsg);
+          res.status === 429 ||
+          res.status >= 500 ||
+          /rate|limit|timeout|screening unavailable/i.test(errMsg);
         if (!isRateLimitedOrTransient) {
           return lastOut;
         }
@@ -365,6 +432,45 @@ function isHostAuthorized(req: httpNode.IncomingMessage, env: Record<string, str
   }
   const ip = req.socket?.remoteAddress || "";
   return ip === "127.0.0.1" || ip === "::1" || ip === "::ffff:127.0.0.1";
+}
+
+function resolvePublicOrigin(req: httpNode.IncomingMessage): string | null {
+  const rawHost =
+    (typeof req.headers["x-forwarded-host"] === "string" ? req.headers["x-forwarded-host"] : "") ||
+    (typeof req.headers.host === "string" ? req.headers.host : "");
+  const host = rawHost.split(",")[0].trim();
+  if (!host || /^(localhost|127\.0\.0\.1|0\.0\.0\.0)(:\d+)?$/i.test(host)) {
+    return null;
+  }
+  const rawProto =
+    typeof req.headers["x-forwarded-proto"] === "string" ? req.headers["x-forwarded-proto"] : "";
+  const proto = rawProto.split(",")[0].trim() || "https";
+  return `${proto}://${host}`;
+}
+
+function maybeAttachHostCookie(
+  req: httpNode.IncomingMessage,
+  res: httpNode.ServerResponse,
+  env: Record<string, string>
+): void {
+  const adminKey = env.HOST_ADMIN_KEY;
+  if (!adminKey || !req.url) return;
+  try {
+    const parsed = new URL(req.url, "http://localhost");
+    if (parsed.searchParams.get("host") === adminKey) {
+      const proto =
+        typeof req.headers["x-forwarded-proto"] === "string"
+          ? req.headers["x-forwarded-proto"].split(",")[0].trim()
+          : "";
+      const secureFlag = proto === "https" ? "; Secure" : "";
+      res.setHeader(
+        "Set-Cookie",
+        `patchzero_host=${adminKey}; Path=/; HttpOnly; SameSite=Lax; Max-Age=86400${secureFlag}`
+      );
+    }
+  } catch {
+    /* ignore malformed URL */
+  }
 }
 
 async function readJsonBody(req: NodeJS.ReadableStream): Promise<Record<string, unknown>> {
@@ -581,19 +687,26 @@ export function createOceanApiMiddleware() {
 
     const env = loadEnv();
     const contractAddr = resolveContractAddress(env);
-    const rpcUrl = env.MONAD_RPC_URL || "https://testnet-rpc.monad.xyz";
+    const rpcUrl = env.MONAD_RPC_URL || DEFAULT_RPC_URL;
     if (!contractAddr) throw new Error("Kontrat adresi tanımlı değil");
 
     proofMetrics.recordRpcRead(false);
     snapshotInFlight = (async () => {
       try {
         const client = createMonadPublicClient(rpcUrl);
-        const [snap] = await Promise.all([
+        const [snap, spSnap] = await Promise.all([
           client.readContract({
             address: contractAddr,
             abi: OCEAN_ABI,
             functionName: "getArenaSnapshot",
           }),
+          client
+            .readContract({
+              address: contractAddr,
+              abi: OCEAN_ABI,
+              functionName: "getSponsorSnapshot",
+            })
+            .catch(() => null),
           probeMonadFinality(rpcUrl),
         ]);
 
@@ -630,7 +743,13 @@ export function createOceanApiMiddleware() {
               client
                 .getLogs({
                   address: contractAddr,
-                  events: [NATURE_FUND_ALLOCATED_EVENT, VOLUNTARY_DONATION_EVENT, REWARD_CLAIMED_EVENT],
+                  events: [
+                    NATURE_FUND_ALLOCATED_EVENT,
+                    PLATFORM_FEE_ALLOCATED_EVENT,
+                    TOP_SPONSOR_CHANGED_EVENT,
+                    VOLUNTARY_DONATION_EVENT,
+                    REWARD_CLAIMED_EVENT,
+                  ],
                   fromBlock: fromBlk,
                   toBlock: currentBlock,
                 })
@@ -671,6 +790,7 @@ export function createOceanApiMiddleware() {
               if (!txHash) continue;
               if (elg.eventName === "NatureFundAllocated") {
                 const args = elg.args as { roundId?: bigint; treasury?: string; amountWei?: bigint };
+                const nPct = Math.round(Number(snap.natureFundBps) / 100);
                 pushImpactEvent({
                   id: `${txHash}-auto_split`,
                   kind: "auto_split",
@@ -678,7 +798,23 @@ export function createOceanApiMiddleware() {
                   actor: args.treasury || snap.greenImpactTreasury,
                   amountMon: Number(formatEther(args.amountWei ?? 0n)).toFixed(4),
                   txHash,
-                  label: "Otomatik %20 Doğa Fonu Payı",
+                  label: `Otomatik %${nPct} Doğa Fonu Payı`,
+                });
+              } else if (elg.eventName === "TopSponsorChanged") {
+                const args = elg.args as {
+                  roundId?: bigint;
+                  sponsor?: string;
+                  sponsorName?: string;
+                  sponsorTotalWei?: bigint;
+                };
+                pushImpactEvent({
+                  id: `${txHash}-sponsor-${elg.logIndex}`,
+                  kind: "auto_split",
+                  roundId: Number(args.roundId ?? 0n),
+                  actor: args.sponsor || "0x0",
+                  amountMon: Number(formatEther(args.sponsorTotalWei ?? 0n)).toFixed(4),
+                  txHash,
+                  label: `Orta Direk Sponsoru: ${args.sponsorName || "Sponsor"}`,
                 });
               } else if (elg.eventName === "VoluntaryDonation") {
                 const args = elg.args as { roundId?: bigint; donor?: string; amountWei?: bigint; donateBps?: number };
@@ -713,7 +849,7 @@ export function createOceanApiMiddleware() {
                   amountMon: Number(formatEther(args.netPayoutWei ?? 0n)).toFixed(4),
                   extraMon: Number(formatEther(args.donatedWei ?? 0n)).toFixed(4),
                   txHash,
-                  label: "1. Sıra Ödül Çekimi",
+                  label: "Top 3 Ödül Çekimi",
                 });
               }
             }
@@ -745,8 +881,17 @@ export function createOceanApiMiddleware() {
           .map((c, idx) => ({ ...c, rank: idx + 1 }));
 
         const greenImpactTreasury = snap.greenImpactTreasury;
-        const natureFundBps = Number(snap.natureFundBps);
+        const natureFundBps = Number(spSnap?.natureFundBps ?? snap.natureFundBps);
         const natureFundMon = Number(formatEther(snap.totalNatureFundWei)).toFixed(4);
+        const platformTreasury = spSnap?.platformTreasury;
+        const platformFeeBps = Number(spSnap?.platformFeeBps ?? 1000);
+        const platformFeeMon = spSnap ? Number(formatEther(spSnap.totalPlatformFeeWei)).toFixed(4) : "0.0000";
+        const topSponsor = spSnap?.topSponsor;
+        const topSponsorMon = spSnap ? Number(formatEther(spSnap.topSponsorWei)).toFixed(3) : Number(formatEther(snap.bountyWei)).toFixed(3);
+        const topSponsorName = (spSnap?.topSponsorName || "Monad Blitz").trim() || "Monad Blitz";
+        const targetUnits = Number(spSnap?.targetUnits ?? 2000);
+        const unlockProgressPct =
+          targetUnits > 0 ? Math.min(100, Math.round((totalClearedUnits / targetUnits) * 100)) : 100;
         const voluntaryDonationsMon = Number(formatEther(snap.totalVoluntaryDonationsWei)).toFixed(4);
         const topDonors = Array.from(donorAgg.entries())
           .map(([addr, d]) => ({
@@ -761,7 +906,7 @@ export function createOceanApiMiddleware() {
           .slice(0, 8)
           .map(({ amountWei: _ignore, ...rest }, idx) => ({ ...rest, rank: idx + 1 }));
 
-        const digest = `${roundId}:${Number(currentBlock)}:${totalClearedUnits}:${chunksCompleted}:${snap.lastTokenId}:${totalRoundTx}:${snap.totalNatureFundWei}:${snap.totalVoluntaryDonationsWei}`;
+        const digest = `${roundId}:${Number(currentBlock)}:${totalClearedUnits}:${chunksCompleted}:${snap.lastTokenId}:${totalRoundTx}:${snap.totalNatureFundWei}:${snap.totalVoluntaryDonationsWei}:${spSnap?.topSponsorWei ?? 0n}:${topSponsorName}`;
         const formatted = {
           roundId,
           startBlock: Number(snap.startBlock),
@@ -782,6 +927,14 @@ export function createOceanApiMiddleware() {
           greenImpactTreasury,
           natureFundBps,
           natureFundMon,
+          platformTreasury,
+          platformFeeBps,
+          platformFeeMon,
+          topSponsor,
+          topSponsorMon,
+          topSponsorName,
+          targetUnits,
+          unlockProgressPct,
           voluntaryDonationsMon,
           impactEvents,
           digest,
@@ -903,7 +1056,7 @@ export function createOceanApiMiddleware() {
     const env = loadEnv();
     const pk = env.MONAD_PRIVATE_KEY as Hex | undefined;
     const contractAddr = resolveContractAddress(env);
-    const rpcUrl = env.MONAD_RPC_URL || "https://testnet-rpc.monad.xyz";
+    const rpcUrl = env.MONAD_RPC_URL || DEFAULT_RPC_URL;
     if (!pk || !contractAddr) {
       if (allowEmpty) throw new Error("Kontrat veya anahtar ayarlı değil");
       return null;
@@ -982,13 +1135,14 @@ export function createOceanApiMiddleware() {
       let poolWei = 0n;
       let natureShareWei = 0n;
       let winnerShareWei = 0n;
+      let platformShareWei = 0n;
       let decodedFinalized = false;
 
       for (const l of logs) {
         try {
           if (l.topics.length === 0) continue;
           const parsed = decodeEventLog({
-            abi: [ROUND_FINALIZED_EVENT, NATURE_FUND_ALLOCATED_EVENT],
+            abi: [ROUND_FINALIZED_EVENT, NATURE_FUND_ALLOCATED_EVENT, PLATFORM_FEE_ALLOCATED_EVENT],
             data: l.data,
             topics: l.topics as [Hex, ...Hex[]],
           });
@@ -999,6 +1153,8 @@ export function createOceanApiMiddleware() {
             natureShareWei = parsed.args.natureShareWei;
             winnerShareWei = parsed.args.winnerPrizeWei;
             decodedFinalized = true;
+          } else if (parsed.eventName === "PlatformFeeAllocated") {
+            platformShareWei = parsed.args.amountWei;
           }
         } catch {
           /* ignore Transfer or unrelated logs */
@@ -1006,17 +1162,36 @@ export function createOceanApiMiddleware() {
       }
 
       if (!decodedFinalized) {
-        const rs = await client.readContract({
-          address: contractAddr,
-          abi: OCEAN_ABI,
-          functionName: "roundSummaries",
-          args: [BigInt(roundToFinalize)],
-        });
+        const [rs, spRs] = await Promise.all([
+          client.readContract({
+            address: contractAddr,
+            abi: OCEAN_ABI,
+            functionName: "roundSummaries",
+            args: [BigInt(roundToFinalize)],
+          }),
+          client
+            .readContract({
+              address: contractAddr,
+              abi: OCEAN_ABI,
+              functionName: "roundSponsorStates",
+              args: [BigInt(roundToFinalize)],
+            })
+            .catch(() => null),
+        ]);
         poolWei = rs[3];
         natureShareWei = rs[4];
         winnerShareWei = rs[5];
         mvp = rs[10];
+        if (spRs) platformShareWei = spRs[0];
       }
+
+      const spBefore = await client
+        .readContract({
+          address: contractAddr,
+          abi: OCEAN_ABI,
+          functionName: "getSponsorSnapshot",
+        })
+        .catch(() => null);
 
       const settlement: RoundSettlementProof = {
         roundId: finalizedRound,
@@ -1025,6 +1200,8 @@ export function createOceanApiMiddleware() {
         poolMon: Number(formatEther(poolWei)).toFixed(4),
         natureShareMon: Number(formatEther(natureShareWei)).toFixed(4),
         winnerShareMon: Number(formatEther(winnerShareWei)).toFixed(4),
+        platformShareMon: Number(formatEther(platformShareWei)).toFixed(4),
+        topSponsorName: spBefore?.topSponsorName || "Monad Blitz",
         greenImpactTreasury: snapBefore.greenImpactTreasury,
         timestamp: Date.now(),
       };
@@ -1034,6 +1211,7 @@ export function createOceanApiMiddleware() {
       snapshotCache = null;
 
       if (natureShareWei > 0n) {
+        const nPct = Math.round(Number(snapBefore.natureFundBps) / 100);
         pushImpactEvent({
           id: `${txHash}-auto_split`,
           kind: "auto_split",
@@ -1041,7 +1219,7 @@ export function createOceanApiMiddleware() {
           actor: snapBefore.greenImpactTreasury,
           amountMon: settlement.natureShareMon,
           txHash,
-          label: "Otomatik %20 Doğa Fonu Payı",
+          label: `Otomatik %${nPct} Doğa Fonu Payı`,
         });
       }
 
@@ -1087,26 +1265,26 @@ export function createOceanApiMiddleware() {
     next?: () => void
   ): Promise<boolean> {
     const urlPath = (req.url || "/").split("?")[0];
+    const reqEnv = loadEnv();
+    maybeAttachHostCookie(req, res, reqEnv);
 
     if (urlPath === "/healthz") {
-      const env = loadEnv();
       res.setHeader("Content-Type", "application/json");
-      res.end(JSON.stringify({ ok: true, contractAddress: resolveContractAddress(env) || null }));
+      res.end(JSON.stringify({ ok: true, contractAddress: resolveContractAddress(reqEnv) || null }));
       return true;
     }
 
     if (urlPath === "/api/info") {
-      const env = loadEnv();
       const lanIp = detectLanIp();
       const port = process.env.PORT || "5180";
-      const liveTunnelUrl = await resolveLiveTunnelUrl();
+      const liveTunnelUrl = (await resolveLiveTunnelUrl()) || resolvePublicOrigin(req);
       res.setHeader("Content-Type", "application/json");
       res.end(
         JSON.stringify({
-          contractAddress: resolveContractAddress(env) || "",
+          contractAddress: resolveContractAddress(reqEnv) || "",
           tunnelUrl: liveTunnelUrl,
           lanUrl: lanIp ? `http://${lanIp}:${port}` : null,
-          isHostAllowed: isHostAuthorized(req, env),
+          isHostAllowed: isHostAuthorized(req, reqEnv),
         })
       );
       return true;
@@ -1127,13 +1305,14 @@ export function createOceanApiMiddleware() {
       const env = loadEnv();
       const lanIp = detectLanIp();
       const port = process.env.PORT || "5180";
+      const publicOrigin = resolvePublicOrigin(req);
       void resolveLiveTunnelUrl()
         .then((liveTunnelUrl) => {
           if (!sseClients.has(res)) return;
           res.write(
             `event: info\ndata: ${JSON.stringify({
               contractAddress: resolveContractAddress(env) || "",
-              tunnelUrl: liveTunnelUrl,
+              tunnelUrl: liveTunnelUrl || publicOrigin,
               lanUrl: lanIp ? `http://${lanIp}:${port}` : null,
               isHostAllowed: isHostAuthorized(req, env),
             })}\n\n`
@@ -1161,7 +1340,7 @@ export function createOceanApiMiddleware() {
 
     if (urlPath === "/api/proof-metrics") {
       const env = loadEnv();
-      const rpcUrl = env.MONAD_RPC_URL || "https://testnet-rpc.monad.xyz";
+      const rpcUrl = env.MONAD_RPC_URL || DEFAULT_RPC_URL;
       await probeMonadFinality(rpcUrl);
       res.setHeader("Content-Type", "application/json");
       res.setHeader("Cache-Control", "no-store, max-age=0");
@@ -1252,7 +1431,7 @@ export function createOceanApiMiddleware() {
 
         const env = loadEnv();
         const contractAddr = resolveContractAddress(env);
-        const rpcUrl = env.MONAD_RPC_URL || "https://testnet-rpc.monad.xyz";
+        const rpcUrl = env.MONAD_RPC_URL || DEFAULT_RPC_URL;
         if (!contractAddr) throw new Error("Kontrat ayarlı değil");
 
         const client = createMonadPublicClient(rpcUrl);
@@ -1300,7 +1479,7 @@ export function createOceanApiMiddleware() {
       try {
         const env = loadEnv();
         const contractAddr = resolveContractAddress(env);
-        const rpcUrl = env.MONAD_RPC_URL || "https://testnet-rpc.monad.xyz";
+        const rpcUrl = env.MONAD_RPC_URL || DEFAULT_RPC_URL;
         if (!contractAddr) throw new Error("Kontrat ayarlı değil");
 
         let addr = "";
@@ -1629,7 +1808,7 @@ export function createOceanApiMiddleware() {
         }
         const pk = env.MONAD_PRIVATE_KEY as Hex | undefined;
         const contractAddr = resolveContractAddress(env);
-        const rpcUrl = env.MONAD_RPC_URL || "https://testnet-rpc.monad.xyz";
+        const rpcUrl = env.MONAD_RPC_URL || DEFAULT_RPC_URL;
         if (!pk) throw new Error("MONAD_PRIVATE_KEY ayarlı değil");
         const client = createMonadPublicClient(rpcUrl);
         const hostAccount = privateKeyToAccount(pk);
@@ -1670,7 +1849,7 @@ export function createOceanApiMiddleware() {
           return true;
         }
         const pk = env.MONAD_PRIVATE_KEY as Hex | undefined;
-        const rpcUrl = env.MONAD_RPC_URL || "https://testnet-rpc.monad.xyz";
+        const rpcUrl = env.MONAD_RPC_URL || DEFAULT_RPC_URL;
         if (!pk) throw new Error("MONAD_PRIVATE_KEY ayarlı değil");
         const hostAccount = privateKeyToAccount(pk);
 
@@ -1729,14 +1908,14 @@ export function createOceanApiMiddleware() {
           return true;
         }
         const pk = env.MONAD_PRIVATE_KEY as Hex | undefined;
-        const rpcUrl = env.MONAD_RPC_URL || "https://testnet-rpc.monad.xyz";
+        const rpcUrl = env.MONAD_RPC_URL || DEFAULT_RPC_URL;
         if (!pk) throw new Error("MONAD_PRIVATE_KEY bulunamadı");
 
         const client = createMonadPublicClient(rpcUrl);
         const hostAccount = privateKeyToAccount(pk);
         const finalizedBal = await client.getBalance({ address: to as Address, blockTag: "finalized" });
 
-        if (finalizedBal >= parseEther("0.012")) {
+        if (finalizedBal >= parseEther("0.04")) {
           res.setHeader("Content-Type", "application/json");
           res.end(JSON.stringify({ ok: true, alreadyFunded: true, elapsedMs: 0, spawnSlot }));
           return true;
@@ -1755,28 +1934,23 @@ export function createOceanApiMiddleware() {
             const signedTx = await hostAccount.signTransaction({
               chainId: monadTestnet.id,
               to: to as Address,
-              value: parseEther("0.025"),
+              value: parseEther("0.08"),
               nonce,
               gas: 21_000n,
               maxFeePerGas: gasPrice + 2_000_000_000n,
               maxPriorityFeePerGas: 2_000_000_000n,
             });
-            const rRes = await fetch(rpcUrl, {
-              method: "POST",
-              headers: { "Content-Type": "application/json" },
-              body: JSON.stringify({
-                jsonrpc: "2.0",
-                id: nonce + 1,
-                method: "eth_sendRawTransaction",
-                params: [signedTx],
-              }),
-            });
-            const rJson = (await rRes.json()) as { result?: string; error?: { message: string } };
-            if (rJson.error || !rJson.result) {
+            const { ok: dOk, status: dStatus, json: rJson } = await sendRawTxSyncWithFallback(
+              rpcUrl,
+              signedTx,
+              10_000,
+              nonce + 1
+            );
+            if (!dOk || !rJson.result || rJson.result.status === "0x0") {
               hostPendingNonce = null;
-              throw new Error(rJson.error?.message || "Faucet RPC hatası");
+              throw new Error(rJson.error?.message || `Faucet RPC hatası (HTTP ${dStatus})`);
             }
-            return rJson.result;
+            return rJson.result.transactionHash;
           } catch (err) {
             hostPendingNonce = null;
             throw err;
@@ -1785,7 +1959,7 @@ export function createOceanApiMiddleware() {
 
         for (let attempt = 0; attempt < 12; attempt++) {
           const finBal = await client.getBalance({ address: to as Address, blockTag: "finalized" });
-          if (finBal >= parseEther("0.012")) break;
+          if (finBal >= parseEther("0.04")) break;
           await new Promise((r) => setTimeout(r, 350));
         }
 
@@ -1817,7 +1991,7 @@ export function createOceanApiMiddleware() {
         const count = Math.max(4, Math.min(16, Number(body.count) || 12));
         const pk = env.MONAD_PRIVATE_KEY as Hex | undefined;
         const contractAddr = resolveContractAddress(env);
-        const rpcUrl = env.MONAD_RPC_URL || "https://testnet-rpc.monad.xyz";
+        const rpcUrl = env.MONAD_RPC_URL || DEFAULT_RPC_URL;
         if (!pk || !contractAddr) throw new Error("Kontrat veya anahtar ayarlı değil");
 
         const client = createMonadPublicClient(rpcUrl);

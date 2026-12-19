@@ -35,6 +35,9 @@ export interface RoundSettlementProof {
   poolMon: string;
   natureShareMon: string;
   winnerShareMon: string;
+  platformShareMon?: string;
+  rolloverMon?: string;
+  topSponsorName?: string;
   greenImpactTreasury: string;
   timestamp: number;
 }

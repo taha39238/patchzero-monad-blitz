@@ -152,7 +152,200 @@ function ShorelineBoomRing() {
   );
 }
 
-function SalvageHub({ cleanPercent }: { cleanPercent: number }) {
+function CentralSponsorTower({
+  topSponsorName,
+  topSponsorMon,
+  naturePct,
+  unlockPct,
+}: {
+  topSponsorName: string;
+  topSponsorMon: string;
+  naturePct: number;
+  unlockPct: number;
+}) {
+  const drumRef = useRef<THREE.Group>(null);
+  const pulseRingRef = useRef<THREE.Mesh>(null);
+  const pulseMatRef = useRef<THREE.MeshBasicMaterial>(null);
+  const prevKeyRef = useRef<string | null>(null);
+  const pulseAgeRef = useRef<number>(99);
+  const [bannerTex, setBannerTex] = useState<THREE.CanvasTexture | null>(null);
+
+  const labelText = (topSponsorName || "MONAD BLITZ").trim().toUpperCase() || "MONAD BLITZ";
+  const subText = `${topSponsorMon || "0.100"} MON · %${naturePct} DOĞA · %${unlockPct} AÇILDI`;
+
+  useEffect(() => {
+    const key = `${labelText}:${topSponsorMon}`;
+    if (prevKeyRef.current !== null && prevKeyRef.current !== key) {
+      pulseAgeRef.current = 0;
+    }
+    prevKeyRef.current = key;
+  }, [labelText, topSponsorMon]);
+
+  useEffect(() => {
+    if (typeof document === "undefined") return;
+    const canvas = document.createElement("canvas");
+    canvas.width = 1024;
+    canvas.height = 256;
+    const ctx = canvas.getContext("2d");
+    if (!ctx) return;
+
+    // Deep maritime steel slate background
+    ctx.fillStyle = "#0e151d";
+    ctx.fillRect(0, 0, canvas.width, canvas.height);
+
+    // Subtle vertical technical grid stripes
+    ctx.fillStyle = "rgba(255, 255, 255, 0.03)";
+    for (let x = 0; x < canvas.width; x += 64) {
+      ctx.fillRect(x, 0, 2, canvas.height);
+    }
+
+    // Top & bottom industrial amber/cyan borders
+    ctx.fillStyle = "#eab308";
+    ctx.fillRect(0, 0, canvas.width, 14);
+    ctx.fillStyle = "#22d3ee";
+    ctx.fillRect(0, canvas.height - 14, canvas.width, 14);
+
+    // Left/right seam accent markers (align cleanly at 180deg repeat seams)
+    ctx.fillStyle = "#eab308";
+    ctx.fillRect(10, 24, 8, canvas.height - 48);
+    ctx.fillRect(canvas.width - 18, 24, 8, canvas.height - 48);
+
+    // Top micro eyebrow
+    ctx.textAlign = "center";
+    ctx.textBaseline = "middle";
+    ctx.fillStyle = "#facc15";
+    ctx.font = "700 26px 'Space Grotesk', system-ui, sans-serif";
+    ctx.fillText("★  ANA SPONSOR · ORTA KULE  ★", canvas.width / 2, 52);
+
+    // Auto-fitted bold sponsor name
+    let fontSize = 74;
+    const maxW = 900;
+    while (fontSize > 32) {
+      ctx.font = `800 ${fontSize}px 'Space Grotesk', system-ui, sans-serif`;
+      if (ctx.measureText(labelText).width <= maxW) break;
+      fontSize -= 4;
+    }
+    ctx.fillStyle = "#f8fafc";
+    ctx.fillText(labelText, canvas.width / 2, 132);
+
+    // Bottom live escrow metrics
+    ctx.fillStyle = "#38bdf8";
+    ctx.font = "600 28px 'IBM Plex Mono', monospace";
+    ctx.fillText(subText, canvas.width / 2, 206);
+
+    const tex = new THREE.CanvasTexture(canvas);
+    tex.wrapS = THREE.RepeatWrapping;
+    tex.wrapT = THREE.ClampToEdgeWrapping;
+    tex.repeat.set(2, 1);
+    tex.colorSpace = THREE.SRGBColorSpace;
+    tex.anisotropy = 4;
+    tex.needsUpdate = true;
+
+    setBannerTex(tex);
+    return () => {
+      tex.dispose();
+    };
+  }, [labelText, subText, topSponsorMon]);
+
+  useFrame((_, delta) => {
+    if (drumRef.current) {
+      drumRef.current.rotation.y += delta * 0.35;
+    }
+    if (pulseAgeRef.current < 1.8) {
+      pulseAgeRef.current += delta;
+      const t = Math.min(1, pulseAgeRef.current / 1.8);
+      if (pulseRingRef.current && pulseMatRef.current) {
+        pulseRingRef.current.visible = true;
+        const s = 1 + t * 2.6;
+        pulseRingRef.current.scale.set(s, 1, s);
+        pulseRingRef.current.position.y = 12.2 + t * 6.8;
+        pulseMatRef.current.opacity = (1 - t) * 0.78;
+      }
+    } else if (pulseRingRef.current) {
+      pulseRingRef.current.visible = false;
+    }
+  });
+
+  return (
+    <group>
+      {/* Steel mast extension rising directly from central Hub mast */}
+      <mesh position={[0, 14.1, 0]} castShadow>
+        <cylinderGeometry args={[0.24, 0.3, 5.2, 10]} />
+        <meshStandardMaterial color="#64748b" metalness={0.78} roughness={0.36} />
+      </mesh>
+
+      {/* Top beacon finial */}
+      <mesh position={[0, 16.75, 0]}>
+        <sphereGeometry args={[0.42, 12, 8]} />
+        <meshStandardMaterial
+          color="#22d3ee"
+          emissive="#22d3ee"
+          emissiveIntensity={2.0}
+          roughness={0.2}
+        />
+      </mesh>
+
+      {/* Rotating 360-degree LED Sponsor Drum */}
+      <group ref={drumRef} position={[0, 14.2, 0]}>
+        {/* Structural steel top & bottom collar rings */}
+        <mesh position={[0, 1.56, 0]} castShadow>
+          <cylinderGeometry args={[3.48, 3.48, 0.26, 8]} />
+          <meshStandardMaterial color="#273240" metalness={0.72} roughness={0.45} />
+        </mesh>
+        <mesh position={[0, -1.56, 0]} castShadow>
+          <cylinderGeometry args={[3.48, 3.48, 0.26, 8]} />
+          <meshStandardMaterial color="#273240" metalness={0.72} roughness={0.45} />
+        </mesh>
+        {/* Solid dark inner core */}
+        <mesh>
+          <cylinderGeometry args={[3.22, 3.22, 2.86, 24]} />
+          <meshStandardMaterial color="#0b1118" roughness={0.75} metalness={0.3} />
+        </mesh>
+        {/* Curved 360 LED display surface */}
+        {bannerTex && (
+          <mesh>
+            <cylinderGeometry args={[3.36, 3.36, 2.85, 32, 1, true]} />
+            <meshStandardMaterial
+              map={bannerTex}
+              emissiveMap={bannerTex}
+              emissive="#ffffff"
+              emissiveIntensity={0.68}
+              roughness={0.34}
+              metalness={0.1}
+            />
+          </mesh>
+        )}
+      </group>
+
+      {/* Takeover pulse ring when a new sponsor claims the central tower */}
+      <mesh ref={pulseRingRef} position={[0, 12.2, 0]} rotation={[-Math.PI / 2, 0, 0]} visible={false}>
+        <ringGeometry args={[3.2, 3.85, 32]} />
+        <meshBasicMaterial
+          ref={pulseMatRef}
+          color="#eab308"
+          transparent
+          opacity={0}
+          side={THREE.DoubleSide}
+          depthWrite={false}
+        />
+      </mesh>
+    </group>
+  );
+}
+
+function SalvageHub({
+  cleanPercent,
+  topSponsorName,
+  topSponsorMon,
+  naturePct,
+  unlockPct,
+}: {
+  cleanPercent: number;
+  topSponsorName?: string;
+  topSponsorMon?: string;
+  naturePct?: number;
+  unlockPct?: number;
+}) {
   const gltf = useGLTF("/models/salvage_hub.glb");
   const radarRef = useRef<THREE.Object3D | null>(null);
 
@@ -179,6 +372,12 @@ function SalvageHub({ cleanPercent }: { cleanPercent: number }) {
   return (
     <group position={[0, baseY, 0]}>
       <primitive object={scene} />
+      <CentralSponsorTower
+        topSponsorName={topSponsorName || "Monad Blitz"}
+        topSponsorMon={topSponsorMon || "0.100"}
+        naturePct={naturePct ?? 65}
+        unlockPct={unlockPct ?? 0}
+      />
       {cleanPercent >= 85 && (
         <mesh position={[0, 18, 0]}>
           <cylinderGeometry args={[0.35, 1.8, 22, 16, 1, true]} />
@@ -663,7 +862,13 @@ function PlayWorld({
       <InstancedGrassField seed={roundId} maskTexture={maskTexture} />
       <IslandEnvironmentProps />
       <ShorelineBoomRing />
-      <SalvageHub cleanPercent={cleanPercent} />
+      <SalvageHub
+        cleanPercent={cleanPercent}
+        topSponsorName={snapshot?.topSponsorName}
+        topSponsorMon={snapshot?.topSponsorMon ?? snapshot?.bountyMon}
+        naturePct={snapshot?.natureFundBps ? Math.round(snapshot.natureFundBps / 100) : 65}
+        unlockPct={snapshot?.unlockProgressPct ?? cleanPercent}
+      />
       <OceanWaterShader cleanPercent={cleanPercent} />
       <RushGoldenBeacon active={rushActive} center={rushZoneCenter} />
 
@@ -888,7 +1093,13 @@ function StageWorld({
       <InstancedGrassField seed={roundId} maskTexture={maskTexture} />
       <IslandEnvironmentProps />
       <ShorelineBoomRing />
-      <SalvageHub cleanPercent={cleanPercent} />
+      <SalvageHub
+        cleanPercent={cleanPercent}
+        topSponsorName={snapshot?.topSponsorName}
+        topSponsorMon={snapshot?.topSponsorMon ?? snapshot?.bountyMon}
+        naturePct={snapshot?.natureFundBps ? Math.round(snapshot.natureFundBps / 100) : 65}
+        unlockPct={snapshot?.unlockProgressPct ?? cleanPercent}
+      />
       <OceanWaterShader cleanPercent={cleanPercent} />
       {!showcaseMode && <StageChunkBeams chunkOwners={chunkOwners} />}
       {!showcaseMode && <RushGoldenBeacon active={rushActive} center={rushZoneCenter} />}

@@ -29,6 +29,26 @@ const server = http.createServer(async (req, res) => {
   res.setHeader("Referrer-Policy", "no-referrer");
   res.setHeader("X-Frame-Options", "DENY");
 
+  const adminKey = process.env.HOST_ADMIN_KEY;
+  if (adminKey && req.url) {
+    try {
+      const parsed = new URL(req.url, "http://localhost");
+      if (parsed.searchParams.get("host") === adminKey) {
+        const proto =
+          typeof req.headers["x-forwarded-proto"] === "string"
+            ? req.headers["x-forwarded-proto"].split(",")[0].trim()
+            : "";
+        const secureFlag = proto === "https" ? "; Secure" : "";
+        res.setHeader(
+          "Set-Cookie",
+          `patchzero_host=${adminKey}; Path=/; HttpOnly; SameSite=Lax; Max-Age=86400${secureFlag}`
+        );
+      }
+    } catch {
+      /* ignore malformed URL */
+    }
+  }
+
   const handled = await apiMiddleware(req, res);
   if (handled) return;
 

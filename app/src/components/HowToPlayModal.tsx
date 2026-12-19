@@ -92,12 +92,12 @@ export function HowToPlayModal({ hidden = false }: HowToPlayModalProps) {
                 <div style={{ flex: 1 }}>
                   <div className="howto-step-title">
                     <Coins size={14} color="#d9f99d" />
-                    <span>%80 Ödül, %20 Doğa Fonu &amp; Eko-Katkı Karnesi</span>
+                    <span>%65 Doğa, %25 Top 3 Ödül &amp; %10 Platform</span>
                   </div>
                   <p className="howto-step-copy">
-                    Tur sonunda havuzun <strong>%20&apos;si Doğa Fonuna</strong>,{" "}
-                    <strong>%80&apos;i 1. oyuncuya</strong> ayrılır ve zincir içi SVG Kupa basılır.
-                    Temizlik yapanlar imzalı{" "}
+                    Oyuncu 0 MON öder; sponsor havuzunun <strong>%65&apos;i Doğa Fonuna</strong>,{" "}
+                    <strong>%25&apos;i Top 3 oyuncuya</strong>, <strong>%10&apos;u Platform &amp; Gas Hazinesine</strong>{" "}
+                    ayrılır. En büyük sponsor adanın orta direğinde görünür; temizleyenler imzalı{" "}
                     <span style={{ display: "inline-flex", alignItems: "center", gap: 3 }}>
                       <Award size={12} color="#d9f99d" />
                       <strong>Eko-Katkı Karnesi</strong>

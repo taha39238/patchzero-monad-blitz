@@ -110,7 +110,7 @@ export function PlayView({ appInfo, onGoHome }: PlayViewProps) {
     externalAddress,
     externalBalanceMon,
     openModal,
-    fundBountyExternal,
+    sponsorRoundExternal,
     donateToNatureFundExternal,
     refreshBalance,
   } = useWallet();
@@ -122,7 +122,11 @@ export function PlayView({ appInfo, onGoHome }: PlayViewProps) {
 
   const isTipMode = useMemo(() => {
     if (typeof window === "undefined") return false;
-    return window.location.pathname.startsWith("/tip") || urlParams.get("tip") === "1";
+    return (
+      window.location.pathname.startsWith("/tip") ||
+      window.location.pathname.startsWith("/sponsor") ||
+      urlParams.get("tip") === "1"
+    );
   }, [urlParams]);
 
   const isSoloMode = useMemo(() => urlParams.get("solo") === "1", [urlParams]);
@@ -194,6 +198,8 @@ export function PlayView({ appInfo, onGoHome }: PlayViewProps) {
   const [tipBusy, setTipBusy] = useState<boolean>(false);
   const [tipDoneMsg, setTipDoneMsg] = useState<string | null>(null);
   const [tipTxHash, setTipTxHash] = useState<string | null>(null);
+  const [sponsorNameInput, setSponsorNameInput] = useState<string>(() => getSavedCaptainName() || "");
+  const [sponsorNaturePct, setSponsorNaturePct] = useState<number>(65);
 
   const pushTxProof = useCallback((label: string, amountMon: string, txHash: string) => {
     setTxProofs((prev) => {
@@ -655,9 +661,12 @@ export function PlayView({ appInfo, onGoHome }: PlayViewProps) {
       if (!gasReady) {
         setPreparingSession(true);
         try {
-          const res = await playerRef.current!.ensureGasDrip().catch(() => null);
+          const res = await playerRef.current!.ensureGasDrip();
           if (res && typeof res.spawnSlot === "number") setSpawnSlot(res.spawnSlot);
           setGasReady(true);
+        } catch (err) {
+          setStatusMsg(err instanceof Error ? `Gas hazırlanamadı: ${err.message}` : "Gas hazırlanamadı");
+          return;
         } finally {
           setPreparingSession(false);
         }
@@ -703,7 +712,7 @@ export function PlayView({ appInfo, onGoHome }: PlayViewProps) {
       const extraNum = (grossNum * pct) / 100;
       const netNum = grossNum - extraNum;
       pushTxProof(
-        pct > 0 ? `Ödül Çekimi & %${pct} Doğa Bağışı` : "1. Sıra Ödül Çekimi",
+        pct > 0 ? `Ödül Çekimi & %${pct} Doğa Bağışı` : "Top 3 Ödül Çekimi",
         pct > 0 ? `${netNum.toFixed(4)} + ${extraNum.toFixed(4)}` : claimableMon,
         r.transactionHash
       );
@@ -770,26 +779,43 @@ export function PlayView({ appInfo, onGoHome }: PlayViewProps) {
     }
   };
 
-  const handleFundBounty = async (amountMon: string, useConnectedWallet: boolean) => {
+  const handleSponsorRound = async (amountMon: string, useConnectedWallet: boolean) => {
     if (tipBusy || !appInfo.contractAddress) return;
     setTipBusy(true);
     setTipDoneMsg(null);
     setTipTxHash(null);
     const targetRound = snapshot?.roundId ?? 1;
+    const cleanSponsor = (sponsorNameInput.trim() || captainName || "PatchZero Sponsor").slice(0, 24);
+    const natureBps = Math.max(5000, Math.min(9000, sponsorNaturePct * 100));
+    const targetUnits = snapshot?.targetUnits ?? 2000;
     try {
       if (useConnectedWallet && externalAddress) {
-        const hash = await fundBountyExternal(appInfo.contractAddress, targetRound, amountMon);
+        const hash = await sponsorRoundExternal(
+          appInfo.contractAddress,
+          targetRound,
+          cleanSponsor,
+          natureBps,
+          targetUnits,
+          amountMon
+        );
         setTipTxHash(hash);
-        setTipDoneMsg(`${amountMon} MON cüzdanından havuza gönderildi`);
+        setTipDoneMsg(`${amountMon} MON sponsorluk (${cleanSponsor}) gönderildi!`);
       } else {
         await playerRef.current!.ensureGasDrip();
-        const r = await playerRef.current!.fundBounty(appInfo.contractAddress, targetRound, amountMon);
+        const r = await playerRef.current!.sponsorRound(
+          appInfo.contractAddress,
+          targetRound,
+          cleanSponsor,
+          natureBps,
+          targetUnits,
+          amountMon
+        );
         setTipTxHash(r.transactionHash);
-        setTipDoneMsg(`${amountMon} MON ödül havuzuna eklendi (${r.elapsedMs} ms)`);
+        setTipDoneMsg(`${amountMon} MON sponsorluk (${cleanSponsor}) onaylandı (${r.elapsedMs} ms)`);
       }
       void fetchArenaSnapshot().then(setSnapshot).catch(() => {});
     } catch (err) {
-      setTipDoneMsg(err instanceof Error ? err.message : "Katkı gönderilemedi");
+      setTipDoneMsg(err instanceof Error ? err.message : "Sponsorluk gönderilemedi");
     } finally {
       setTipBusy(false);
     }
@@ -919,26 +945,68 @@ export function PlayView({ appInfo, onGoHome }: PlayViewProps) {
             </button>
           </div>
           <div className="entry-dock">
-            <h1 className="entry-title">Ödül Havuzu &amp; Doğa Fonu</h1>
+            <h1 className="entry-title">Ada Sponsoru Ol · Orta Direk</h1>
             <p className="entry-desc">
-              Mevcut havuz: <strong className="tabular-num">{snapshot?.bountyMon ?? "0.100"} MON</strong>.
-              El bitiminde %20 otomatik olarak <strong>{NATURE_FUND_NAME}</strong> cüzdanına, %80
-              birinci oyuncuya aktarılır.
+              Mevcut havuz: <strong className="tabular-num">{snapshot?.bountyMon ?? "0.100"} MON</strong> ·
+              Orta direk lideri: <strong style={{ color: "#F5F5DC" }}>{snapshot?.topSponsorName || "Monad Blitz"}</strong>{" "}
+              (<span className="tabular-num">{snapshot?.topSponsorMon ?? snapshot?.bountyMon ?? "0.100"} MON</span>).
+              Hedef açılınca <strong>%{sponsorNaturePct} Doğa</strong>,{" "}
+              <strong>%{90 - sponsorNaturePct} Top 3</strong>, <strong>%10 Platform &amp; Gas</strong> olarak bölünür.
             </p>
-            <div className="pin-label" style={{ marginTop: 4 }}>ÖDÜL HAVUZUNA KATKI</div>
-            <div style={{ display: "flex", gap: 8 }}>
-              {["0.01", "0.02", "0.05"].map((amt) => (
+            <div className="pin-label" style={{ marginTop: 6 }}>SPONSOR ADI (ORTA DİREKTE GÖRÜNÜR · MAX 24)</div>
+            <input
+              type="text"
+              maxLength={24}
+              value={sponsorNameInput}
+              onChange={(e) => setSponsorNameInput(e.target.value)}
+              placeholder="Örn. Marka / Takım / Yayıncı Adı"
+              className="entry-input"
+              style={{ marginBottom: 10 }}
+              aria-label="Sponsor adı"
+            />
+            <div className="pin-label">DOĞA FONU PAYI SEÇİMİ</div>
+            <div style={{ display: "flex", gap: 6, marginBottom: 10 }}>
+              {[65, 75, 85].map((pct) => (
+                <button
+                  key={pct}
+                  type="button"
+                  className={`btn btn-xs ${sponsorNaturePct === pct ? "btn-cream" : "btn-khaki"}`}
+                  style={{ flex: 1 }}
+                  onClick={() => setSponsorNaturePct(pct)}
+                >
+                  %{pct} Doğa · %{90 - pct} Top 3
+                </button>
+              ))}
+            </div>
+            <div className="pin-label" style={{ marginTop: 4 }}>SPONSOR TUTARI KİLİTLE</div>
+            <div style={{ display: "flex", gap: 8, flexWrap: "wrap" }}>
+              {["0.02", "0.05", "0.12"].map((amt) => (
                 <button
                   key={amt}
                   type="button"
                   className="btn btn-cream"
                   style={{ flex: 1 }}
                   disabled={tipBusy}
-                  onClick={() => void handleFundBounty(amt, Boolean(externalAddress))}
+                  onClick={() => void handleSponsorRound(amt, Boolean(externalAddress))}
                 >
                   +{amt} MON
                 </button>
               ))}
+              {Number(snapshot?.topSponsorMon ?? 0) > 0 && (
+                <button
+                  type="button"
+                  className="btn btn-accent"
+                  style={{ flex: 1 }}
+                  disabled={tipBusy}
+                  onClick={() => {
+                    const topVal = Number(snapshot?.topSponsorMon ?? 0);
+                    const beatAmt = (topVal + 0.02).toFixed(2);
+                    void handleSponsorRound(beatAmt, Boolean(externalAddress));
+                  }}
+                >
+                  Lideri Geç ({(Number(snapshot?.topSponsorMon ?? 0) + 0.02).toFixed(2)})
+                </button>
+              )}
             </div>
             <div className="pin-label" style={{ marginTop: 12 }}>DOĞRUDAN {NATURE_FUND_NAME.toUpperCase()} BAĞIŞI</div>
             <div style={{ display: "flex", gap: 8 }}>
@@ -1250,7 +1318,7 @@ export function PlayView({ appInfo, onGoHome }: PlayViewProps) {
               </div>
               {room.podium.some((p) => p.isBot) && (
                 <div style={{ fontSize: 11.5, color: "#d4dbc6", marginBottom: 8 }}>
-                  <strong>BOT</strong> etiketli isimler demo botudur; %80 ödül ve SVG NFT en yüksek gerçek cüzdana gider.
+                  <strong>BOT</strong> etiketli isimler demo botudur; %25 Top 3 ödülü ve SVG NFT gerçek cüzdanlara gider.
                 </div>
               )}
 
@@ -1277,15 +1345,17 @@ export function PlayView({ appInfo, onGoHome }: PlayViewProps) {
 
                 <div className="split-summary-grid">
                   <div className="split-pill">
-                    <span>Otomatik Doğa Payı (%20)</span>
+                    <span>Otomatik Doğa Payı (%{snapshot?.natureFundBps ? Math.round(snapshot.natureFundBps / 100) : 65})</span>
                     <strong className="tabular-num">
                       {room.lastSettlement ? `${room.lastSettlement.natureShareMon} MON` : "El Sonunda"}
                     </strong>
                   </div>
                   <div className="split-pill">
-                    <span>1. Oyuncu Ödülü (%80)</span>
+                    <span>Top 3 Ödül (%25) · Platform (%10)</span>
                     <strong className="tabular-num">
-                      {room.lastSettlement ? `${room.lastSettlement.winnerShareMon} MON` : "El Sonunda"}
+                      {room.lastSettlement
+                        ? `${room.lastSettlement.winnerShareMon} MON · ${room.lastSettlement.platformShareMon ?? "0.0000"} MON`
+                        : "El Sonunda"}
                     </strong>
                   </div>
                 </div>
@@ -1392,7 +1462,7 @@ export function PlayView({ appInfo, onGoHome }: PlayViewProps) {
                   </div>
                 ) : (
                   <div className="entry-meta" style={{ marginTop: 6 }}>
-                    Bu elin 1. sıra ödülü hak sahibine ayrılır; {NATURE_FUND_NAME} canlı sayacı her el sonunda otomatik güncellenir.
+                    Bu elin Top 3 ödülleri hak sahiplerine ayrılır; {NATURE_FUND_NAME} canlı sayacı her el sonunda otomatik güncellenir.
                   </div>
                 )}
 
@@ -1409,7 +1479,7 @@ export function PlayView({ appInfo, onGoHome }: PlayViewProps) {
                     {room.lastSettlement && (
                       <div className="tx-proof-item">
                         <span>
-                          Tur #{room.lastSettlement.roundId} Otomatik Dağıtım (%20 Fon / %80 1.)
+                          Tur #{room.lastSettlement.roundId} Otomatik Dağıtım (%65 Fon / %25 Top 3 / %10 Platform)
                         </span>
                         <a
                           href={`${MONAD_EXPLORER_URL}/tx/${room.lastSettlement.txHash}`}

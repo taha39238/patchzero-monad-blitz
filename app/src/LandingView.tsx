@@ -220,7 +220,7 @@ export function LandingView({ appInfo, onNavigate }: LandingViewProps) {
                 <strong className="kpi-val tabular-num" style={{ color: "#F5F5DC" }}>
                   {snapshot?.bountyMon ?? "0.100"} MON
                 </strong>
-                <span className="kpi-sub">%80 Birinci · %20 Doğa Fonu</span>
+                <span className="kpi-sub">%65 Doğa · %25 Top 3 · %10 Platform</span>
               </div>
 
               <div className="hero-kpi-box">
@@ -438,9 +438,9 @@ export function LandingView({ appInfo, onNavigate }: LandingViewProps) {
               <Coins size={22} color="#F5F5DC" />
               <h3>Süpür, Kazan &amp; Doğaya Bağışla</h3>
               <p>
-                Her el sonunda ödül havuzunun <strong>%20&apos;si otomatik</strong> olarak{" "}
-                {NATURE_FUND_FULL_LABEL} cüzdanına ayrılır, kalan <strong>%80</strong> 1. oyuncuya
-                verilir. Kazanan isterse kazancının %0-%100&apos;ünü tek tıkla fona bağışlayabilir.
+                Sponsorların kilitlediği havuzun <strong>%65&apos;i otomatik</strong> olarak{" "}
+                {NATURE_FUND_FULL_LABEL} cüzdanına, <strong>%25&apos;i Top 3 oyuncuya</strong>,{" "}
+                <strong>%10&apos;u Platform &amp; Gas Hazinesine</strong> ayrılır. En büyük sponsorun adı adanın orta direğinde canlı görünür.
               </p>
             </article>
           </div>
@@ -576,9 +576,9 @@ export function LandingView({ appInfo, onNavigate }: LandingViewProps) {
                   <Wallet size={13} />
                   <span>{externalAddress ? "Cüzdanını Yönet" : "Cüzdan Bağla"}</span>
                 </button>
-                <button type="button" className="btn btn-khaki btn-xs" onClick={() => onNavigate("/tip")}>
+                <button type="button" className="btn btn-khaki btn-xs" onClick={() => onNavigate("/sponsor")}>
                   <Coins size={13} />
-                  <span>Havuzu &amp; Doğa Fonunu Destekle</span>
+                  <span>Sponsor Ol &amp; Doğa Fonunu Destekle</span>
                 </button>
               </div>
             </div>
@@ -652,7 +652,7 @@ export function LandingView({ appInfo, onNavigate }: LandingViewProps) {
       <footer className="site-footer">
         <div>{APP_BRAND_NAME} · Monad Testnet (Chain ID 10143)</div>
         <div style={{ color: "#9da888" }}>
-          204.800 Birim 3B Atık · %20 Otomatik Doğa Fonu · Hızlı Oturum Anahtarı
+          204.800 Birim 3B Atık · %65 Otomatik Doğa Fonu · Hızlı Oturum Anahtarı
         </div>
       </footer>
       <HowToPlayModal />

@@ -1,7 +1,13 @@
 import { encodeFunctionData, formatEther, parseEther, type Address, type Hex } from "viem";
 import type { PrivateKeyAccount } from "viem/accounts";
 import { monadTestnet } from "viem/chains";
-import { MONAD_EXPLORER_URL, MONAD_RPC_URL, OCEAN_ABI, publicClient } from "../oceanClient";
+import {
+  MONAD_EXPLORER_URL,
+  MONAD_RPC_URL,
+  OCEAN_ABI,
+  publicClient,
+  sendClientRawTxSync,
+} from "../oceanClient";
 
 export const MONAD_TESTNET_CHAIN_ID = 10143;
 export const MONAD_TESTNET_HEX_CHAIN_ID = "0x279f"; // 10143
@@ -475,6 +481,38 @@ export async function sendExternalBountyFund(
   return txHash;
 }
 
+export async function sendExternalSponsorRound(
+  provider: Eip1193Provider,
+  from: Address,
+  contractAddress: Address,
+  roundId: number,
+  sponsorLabel: string,
+  natureBps: number,
+  targetUnits: number,
+  amountMon: string
+): Promise<Hex> {
+  await ensureMonadTestnetChain(provider);
+  const cleanLabel = sponsorLabel.trim().slice(0, 24);
+  const data = encodeFunctionData({
+    abi: OCEAN_ABI,
+    functionName: "sponsorRound",
+    args: [BigInt(roundId), cleanLabel, Math.round(natureBps), BigInt(Math.max(0, Math.round(targetUnits)))],
+  });
+  const valueHex = `0x${parseEther(amountMon).toString(16)}`;
+  const txHash = (await provider.request({
+    method: "eth_sendTransaction",
+    params: [
+      {
+        from,
+        to: contractAddress,
+        data,
+        value: valueHex,
+      },
+    ],
+  })) as Hex;
+  return txHash;
+}
+
 export async function sendExternalNatureDonation(
   provider: Eip1193Provider,
   from: Address,
@@ -531,20 +569,7 @@ export async function sweepSessionRewardsToWallet(
     maxPriorityFeePerGas: 2_000_000_000n,
   });
 
-  const res = await fetch(MONAD_RPC_URL, {
-    method: "POST",
-    headers: { "Content-Type": "application/json" },
-    body: JSON.stringify({
-      jsonrpc: "2.0",
-      id: nonce + 1,
-      method: "eth_sendRawTransactionSync",
-      params: [signedTx, 10_000],
-    }),
-  });
-  const payload = (await res.json()) as {
-    result?: { transactionHash: Hex; status: Hex };
-    error?: { message: string };
-  };
+  const payload = await sendClientRawTxSync(signedTx, 10_000, nonce + 1);
   if (payload.error || !payload.result || payload.result.status === "0x0") {
     throw new Error(payload.error?.message || "Aktarım tamamlanamadı");
   }

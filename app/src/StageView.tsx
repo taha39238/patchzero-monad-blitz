@@ -1053,7 +1053,7 @@ export function StageView({ appInfo, onSwitchToPlay, onGoHome }: StageViewProps)
 
             {room?.podium.some((p) => p.isBot) && (
               <div style={{ fontSize: 11.5, color: "#d4dbc6", textAlign: "center", marginTop: -2 }}>
-                Not: <strong>BOT</strong> etiketli isimler demo botudur; %80 ödül ve NFT zincirdeki en yüksek gerçek cüzdana (
+                Not: <strong>BOT</strong> etiketli isimler demo botudur; %25 Top 3 ödülü ve SVG NFT zincirdeki gerçek cüzdanlara (
                 {room.lastSettlement?.mvp ? `${room.lastSettlement.mvp.slice(0, 6)}…` : "MVP"}) aktarılır.
               </div>
             )}
@@ -1097,7 +1097,7 @@ export function StageView({ appInfo, onSwitchToPlay, onGoHome }: StageViewProps)
                 <span
                   className={`stage-proof-step ${room?.lastSettlement || lastFinalizeTx ? "done" : ""}`}
                 >
-                  2. %20 / %80 Dağıtım
+                  2. %65 / %25 / %10 Dağıtım
                 </span>
                 <span
                   className={`stage-proof-step ${
@@ -1111,7 +1111,7 @@ export function StageView({ appInfo, onSwitchToPlay, onGoHome }: StageViewProps)
 
               <div className="split-summary-grid">
                 <div className="split-pill">
-                  <span>Otomatik Doğa Payı (%20)</span>
+                  <span>Otomatik Doğa Payı (%{snapshot?.natureFundBps ? Math.round(snapshot.natureFundBps / 100) : 65})</span>
                   <strong className="tabular-num">
                     {room?.lastSettlement
                       ? `${room.lastSettlement.natureShareMon} MON`
@@ -1119,9 +1119,11 @@ export function StageView({ appInfo, onSwitchToPlay, onGoHome }: StageViewProps)
                   </strong>
                 </div>
                 <div className="split-pill">
-                  <span>1. Oyuncu Payı (%80)</span>
+                  <span>Top 3 Ödül (%25) · Platform (%10)</span>
                   <strong className="tabular-num">
-                    {room?.lastSettlement ? `${room.lastSettlement.winnerShareMon} MON` : "Finalde Dağıtılır"}
+                    {room?.lastSettlement
+                      ? `${room.lastSettlement.winnerShareMon} MON · ${room.lastSettlement.platformShareMon ?? "0.0000"} MON`
+                      : "Finalde Dağıtılır"}
                   </strong>
                 </div>
               </div>

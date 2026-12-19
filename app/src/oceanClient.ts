@@ -1,6 +1,7 @@
 import {
   createPublicClient,
   encodeFunctionData,
+  fallback,
   formatEther,
   http,
   parseEther,
@@ -11,7 +12,16 @@ import { generatePrivateKey, privateKeyToAccount, type PrivateKeyAccount } from 
 import { monadTestnet } from "viem/chains";
 import { CHUNK_COUNT, UNITS_PER_CHUNK, chunkCoordLabel } from "./world3d/continentLayout";
 
-export const MONAD_RPC_URL = "https://testnet-rpc.monad.xyz";
+export const MONAD_RPC_URL = "https://rpc.ankr.com/monad_testnet";
+export const MONAD_FALLBACK_RPCS = [
+  "https://rpc.ankr.com/monad_testnet",
+  "https://testnet-rpc.monad.xyz",
+  "https://monad-testnet.drpc.org",
+] as const;
+export const MONAD_SYNC_TX_RPCS = [
+  "https://rpc.ankr.com/monad_testnet",
+  "https://testnet-rpc.monad.xyz",
+] as const;
 export const MONAD_EXPLORER_URL = "https://testnet.monadscan.com";
 export const ZERO_ADDRESS = "0x0000000000000000000000000000000000000000" as Address;
 
@@ -24,6 +34,18 @@ export const OCEAN_ABI = [
       { name: "chunkId", type: "uint16" },
       { name: "units", type: "uint16" },
       { name: "name", type: "string" },
+    ],
+    outputs: [],
+  },
+  {
+    type: "function",
+    name: "sponsorRound",
+    stateMutability: "payable",
+    inputs: [
+      { name: "targetRound", type: "uint256" },
+      { name: "sponsorLabel", type: "string" },
+      { name: "customNatureBps", type: "uint16" },
+      { name: "customTargetUnits", type: "uint256" },
     ],
     outputs: [],
   },
@@ -87,6 +109,38 @@ export const OCEAN_ABI = [
   },
   {
     type: "function",
+    name: "getRoundWinners",
+    stateMutability: "view",
+    inputs: [{ name: "targetRound", type: "uint256" }],
+    outputs: [
+      { name: "winners", type: "address[3]" },
+      { name: "prizes", type: "uint256[3]" },
+    ],
+  },
+  {
+    type: "function",
+    name: "getSponsorSnapshot",
+    stateMutability: "view",
+    inputs: [],
+    outputs: [
+      {
+        name: "spSnap",
+        type: "tuple",
+        components: [
+          { name: "platformTreasury", type: "address" },
+          { name: "platformFeeBps", type: "uint16" },
+          { name: "totalPlatformFeeWei", type: "uint256" },
+          { name: "topSponsor", type: "address" },
+          { name: "topSponsorWei", type: "uint256" },
+          { name: "topSponsorName", type: "string" },
+          { name: "targetUnits", type: "uint256" },
+          { name: "natureFundBps", type: "uint16" },
+        ],
+      },
+    ],
+  },
+  {
+    type: "function",
     name: "getArenaSnapshot",
     stateMutability: "view",
     inputs: [],
@@ -117,8 +171,54 @@ export const OCEAN_ABI = [
 
 export const publicClient = createPublicClient({
   chain: monadTestnet,
-  transport: http(MONAD_RPC_URL),
+  transport: fallback(
+    MONAD_FALLBACK_RPCS.map((url) => http(url, { retryCount: 2, timeout: 10_000 })),
+    { rank: false }
+  ),
 });
+
+export async function sendClientRawTxSync(
+  signedTx: Hex,
+  timeoutMs = 10_000,
+  rpcId = 1
+): Promise<{
+  result?: { transactionHash: Hex; status: Hex; blockNumber?: string };
+  error?: { message?: string };
+}> {
+  let lastOut: {
+    result?: { transactionHash: Hex; status: Hex; blockNumber?: string };
+    error?: { message?: string };
+  } = { error: { message: "No RPC endpoints available" } };
+
+  for (const endpoint of MONAD_SYNC_TX_RPCS) {
+    try {
+      const response = await fetch(endpoint, {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        signal: AbortSignal.timeout(timeoutMs + 3_000),
+        body: JSON.stringify({
+          jsonrpc: "2.0",
+          id: rpcId,
+          method: "eth_sendRawTransactionSync",
+          params: [signedTx, timeoutMs],
+        }),
+      });
+      const payload = (await response.json().catch(() => ({}))) as typeof lastOut;
+      lastOut = payload;
+      const msg = payload.error?.message || "";
+      const isTransient =
+        response.status === 429 ||
+        response.status >= 500 ||
+        /rate|limit|timeout|screening unavailable/i.test(msg);
+      if (!isTransient) {
+        return payload;
+      }
+    } catch (err) {
+      lastOut = { error: { message: err instanceof Error ? err.message : String(err) } };
+    }
+  }
+  return lastOut;
+}
 
 export interface AppInfo {
   contractAddress: Address;
@@ -165,6 +265,9 @@ export interface RoundSettlementProof {
   poolMon: string;
   natureShareMon: string;
   winnerShareMon: string;
+  platformShareMon?: string;
+  rolloverMon?: string;
+  topSponsorName?: string;
   greenImpactTreasury: string;
   timestamp: number;
 }
@@ -198,6 +301,14 @@ export interface ArenaSnapshot {
   greenImpactTreasury?: Address;
   natureFundBps?: number;
   natureFundMon?: string;
+  platformTreasury?: Address;
+  platformFeeBps?: number;
+  platformFeeMon?: string;
+  topSponsor?: Address;
+  topSponsorMon?: string;
+  topSponsorName?: string;
+  targetUnits?: number;
+  unlockProgressPct?: number;
   voluntaryDonationsMon?: string;
   impactEvents?: ImpactTxEvent[];
   digest: string;
@@ -728,6 +839,7 @@ export class OceanPlayerClient {
   private static readonly GAS_CLAIM = 155_000n;
   private static readonly GAS_DONATE = 110_000n;
   private static readonly GAS_FUND = 95_000n;
+  private static readonly GAS_SPONSOR = 155_000n;
 
   constructor(account: PrivateKeyAccount) {
     this.account = account;
@@ -792,16 +904,7 @@ export class OceanPlayerClient {
     const raw = localStorage.getItem(INFLIGHT_TX_KEY) as Hex | null;
     if (!raw || !raw.startsWith("0x")) return;
     try {
-      await fetch(MONAD_RPC_URL, {
-        method: "POST",
-        headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({
-          jsonrpc: "2.0",
-          id: 99,
-          method: "eth_sendRawTransactionSync",
-          params: [raw, 6_000],
-        }),
-      });
+      await sendClientRawTxSync(raw, 6_000, 99);
     } catch {
       /* ignore stale retry */
     } finally {
@@ -857,20 +960,7 @@ export class OceanPlayerClient {
       // Persist signed raw tx before broadcast for idempotent retry across Wi-Fi drops
       localStorage.setItem(INFLIGHT_TX_KEY, signedTx);
       try {
-        const response = await fetch(MONAD_RPC_URL, {
-          method: "POST",
-          headers: { "Content-Type": "application/json" },
-          body: JSON.stringify({
-            jsonrpc: "2.0",
-            id: nonce + 1,
-            method: "eth_sendRawTransactionSync",
-            params: [signedTx, 10_000],
-          }),
-        });
-        const payload = (await response.json()) as {
-          result?: { transactionHash: Hex; status: Hex; blockNumber?: string };
-          error?: { message: string };
-        };
+        const payload = await sendClientRawTxSync(signedTx, 10_000, nonce + 1);
 
         if (payload.error || !payload.result) {
           await this.syncWallet();
@@ -992,6 +1082,29 @@ export class OceanPlayerClient {
       contractAddress,
       data,
       OceanPlayerClient.GAS_FUND,
+      parseEther(amountMon),
+      { kind: "bounty" }
+    );
+  }
+
+  async sponsorRound(
+    contractAddress: Address,
+    targetRound: number,
+    sponsorLabel: string,
+    natureBps: number,
+    targetUnits: number,
+    amountMon: string
+  ): Promise<{ transactionHash: Hex; elapsedMs: number }> {
+    const cleanLabel = sponsorLabel.trim().slice(0, 24);
+    const data = encodeFunctionData({
+      abi: OCEAN_ABI,
+      functionName: "sponsorRound",
+      args: [BigInt(targetRound), cleanLabel, Math.round(natureBps), BigInt(Math.max(0, Math.round(targetUnits)))],
+    });
+    return this.broadcastSyncTx(
+      contractAddress,
+      data,
+      OceanPlayerClient.GAS_SPONSOR,
       parseEther(amountMon),
       { kind: "bounty" }
     );

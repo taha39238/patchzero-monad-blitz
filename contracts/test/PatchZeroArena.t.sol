@@ -74,6 +74,14 @@ contract PatchZeroArenaHandler is Test {
         arena.fundBounty{value: v}(0);
     }
 
+    function sponsor(uint8 actorSeed, uint96 amt) external {
+        uint256 v = bound(amt, 1e12, 0.05 ether);
+        address actor = actors[actorSeed % actors.length];
+        vm.deal(actor, v);
+        vm.prank(actor);
+        arena.sponsorRound{value: v}(0, "SwarmSponsor", 7000, 1500);
+    }
+
     function donate(uint8 actorSeed, uint96 amt) external {
         uint256 v = bound(amt, 1e12, 0.05 ether);
         address actor = actors[actorSeed % actors.length];
@@ -103,12 +111,13 @@ contract PatchZeroArenaHandler is Test {
 contract PatchZeroArenaTest is Test {
     PatchZeroArena internal arena;
     address internal treasury = address(0x6e01000000000000000000000000000000000001);
+    address internal platform = address(0x70a1000000000000000000000000000000000002);
     address internal alice = address(0xA11CE);
     address internal bob = address(0xB0B);
     address internal carol = address(0xCA501);
 
     function setUp() public {
-        arena = new PatchZeroArena{value: 1 ether}(treasury);
+        arena = new PatchZeroArena{value: 1 ether}(treasury, platform, "Monad Blitz", 2000);
     }
 
     function _snakeChunkId(uint16 step) internal pure returns (uint16) {
@@ -127,9 +136,19 @@ contract PatchZeroArenaTest is Test {
         assertEq(snap.lastTokenId, 0);
         assertEq(snap.endBlock, snap.startBlock + arena.ROUND_BLOCKS());
         assertEq(snap.greenImpactTreasury, treasury);
-        assertEq(snap.natureFundBps, 2000);
+        assertEq(snap.natureFundBps, 6500);
         assertEq(snap.totalNatureFundWei, 0);
         assertEq(snap.totalVoluntaryDonationsWei, 0);
+
+        PatchZeroArena.SponsorSnapshot memory spSnap = arena.getSponsorSnapshot();
+        assertEq(spSnap.platformTreasury, platform);
+        assertEq(spSnap.platformFeeBps, 1000);
+        assertEq(spSnap.totalPlatformFeeWei, 0);
+        assertEq(spSnap.topSponsor, address(this));
+        assertEq(spSnap.topSponsorWei, 1 ether);
+        assertEq(spSnap.topSponsorName, "Monad Blitz");
+        assertEq(spSnap.targetUnits, 2000);
+        assertEq(spSnap.natureFundBps, 6500);
         assertEq(arena.TOTAL_ISLAND_UNITS(), 204_800);
         assertEq(arena.CHUNK_COUNT(), 256);
         assertEq(arena.MAX_UNITS_PER_COMMIT(), 400);
@@ -139,7 +158,10 @@ contract PatchZeroArenaTest is Test {
 
     function test_RevertZeroTreasury() public {
         vm.expectRevert(PatchZeroArena.InvalidTreasury.selector);
-        new PatchZeroArena{value: 0.1 ether}(address(0));
+        new PatchZeroArena{value: 0.1 ether}(address(0), platform, "Monad", 2000);
+
+        vm.expectRevert(PatchZeroArena.InvalidTreasury.selector);
+        new PatchZeroArena{value: 0.1 ether}(treasury, address(0), "Monad", 2000);
     }
 
     function test_RevertExceedsCommitCap() public {
@@ -320,57 +342,102 @@ contract PatchZeroArenaTest is Test {
         assertEq(arena.ownerOf(1), alice);
     }
 
-    function test_AutomaticNatureSplitAndWinnerOnlyClaim() public {
+    function test_AutomaticThreeWaySplitAndTop3Claims() public {
         vm.deal(carol, 2 ether);
         vm.prank(carol);
         arena.fundBounty{value: 1 ether}(1);
 
+        // Reach >= 2000 total cleared units so 100% of 2 ETH pool unlocks across 3 distinct players
         vm.prank(alice);
-        arena.commitCleanup(0, 300, "Alice");
+        arena.commitCleanup(0, 400, "Alice");
         vm.prank(alice);
-        arena.commitCleanup(0, 300, "Alice");
+        arena.commitCleanup(0, 400, "Alice");
+        vm.prank(alice);
+        arena.commitCleanup(1, 400, "Alice"); // Alice: 1200 + 150 + 25 = 1375
+
         vm.prank(bob);
-        arena.commitCleanup(0, 200, "Bob"); // Alice has 600 vs Bob 350 (200 + 150 capture)
+        arena.commitCleanup(2, 400, "Bob");
+        vm.prank(bob);
+        arena.commitCleanup(2, 400, "Bob"); // Bob: 800 + 150 = 950
+
+        address dave = address(0xDA7E);
+        vm.prank(dave);
+        arena.commitCleanup(3, 400, "Dave"); // Dave: 400; totalCleared = 2400 >= 2000
 
         uint256 treasuryBefore = treasury.balance;
-        arena.finalizeRound(); // total pool = 2 ether -> 20% (0.4) to treasury, 80% (1.6) to Alice
+        uint256 platformBefore = platform.balance;
+        arena.finalizeRound(); // total = 2 ETH -> 65% (1.3) Nature, 10% (0.2) Platform, 25% (0.5) Top 3
 
-        assertEq(treasury.balance - treasuryBefore, 0.4 ether);
-        assertEq(arena.totalNatureFundWei(), 0.4 ether);
-        assertEq(arena.claimableOf(1, alice), 1.6 ether);
-        assertEq(arena.claimableOf(1, bob), 0);
+        assertEq(treasury.balance - treasuryBefore, 1.3 ether);
+        assertEq(platform.balance - platformBefore, 0.2 ether);
+        assertEq(arena.totalNatureFundWei(), 1.3 ether);
+        assertEq(arena.totalPlatformFeeWei(), 0.2 ether);
 
-        vm.prank(bob);
+        // 0.5 ETH winner pool -> 50% (0.25), 33.33% (0.16665), 16.67% (0.08335)
+        assertEq(arena.claimableOf(1, alice), 0.25 ether);
+        assertEq(arena.claimableOf(1, bob), 0.16665 ether);
+        assertEq(arena.claimableOf(1, dave), 0.08335 ether);
+        assertEq(arena.claimableOf(1, carol), 0);
+
+        vm.prank(carol);
         vm.expectRevert(PatchZeroArena.NotRoundWinner.selector);
         arena.claimReward(1);
 
         uint256 aBefore = alice.balance;
         vm.prank(alice);
         arena.claimReward(1);
-        assertEq(alice.balance - aBefore, 1.6 ether);
+        assertEq(alice.balance - aBefore, 0.25 ether);
+
+        uint256 bBefore = bob.balance;
+        vm.prank(bob);
+        arena.claimReward(1);
+        assertEq(bob.balance - bBefore, 0.16665 ether);
+
+        uint256 dBefore = dave.balance;
+        vm.prank(dave);
+        arena.claimReward(1);
+        assertEq(dave.balance - dBefore, 0.08335 ether);
+        assertEq(arena.totalReservedRewardsWei(), 0);
 
         vm.prank(alice);
         vm.expectRevert(PatchZeroArena.AlreadyClaimed.selector);
         arena.claimReward(1);
     }
 
-    function test_WinnerDetectedEvenWithoutFullChunkCompleted() public {
+    function test_TwoWinnerAndSingleWinnerSplit() public {
+        // Carol bids 3 ether (> 1 ether deployer) to claim topSponsor and set targetUnits = 500
+        vm.deal(carol, 5 ether);
+        vm.prank(carol);
+        arena.sponsorRound{value: 3 ether}(1, "EcoPartner", 6500, 500);
+        // Pool is 4 ether; 2 winners share 25% (1 ether) -> 60% (0.6) / 40% (0.4)
         vm.prank(alice);
         arena.commitCleanup(3, 350, "Alice");
         vm.prank(bob);
         arena.commitCleanup(4, 150, "Bob");
 
         uint256 treasuryBefore = treasury.balance;
+        uint256 platformBefore = platform.balance;
         uint256 tid = arena.finalizeRound();
 
         assertEq(arena.ownerOf(tid), alice);
-        assertEq(treasury.balance - treasuryBefore, 0.2 ether);
-        assertEq(arena.claimableOf(1, alice), 0.8 ether);
-        assertEq(arena.claimableOf(1, bob), 0);
+        assertEq(treasury.balance - treasuryBefore, 2.6 ether);
+        assertEq(platform.balance - platformBefore, 0.4 ether);
+        assertEq(arena.claimableOf(1, alice), 0.6 ether);
+        assertEq(arena.claimableOf(1, bob), 0.4 ether);
+
+        // Next round with custom single winner (100% of winner slice)
+        vm.prank(carol);
+        arena.sponsorRound{value: 1 ether}(2, "SoloSponsor", 6500, 400);
+        vm.prank(alice);
+        arena.commitCleanup(5, 400, "Alice");
+        arena.finalizeRound();
+        assertEq(arena.claimableOf(2, alice), 0.25 ether);
     }
 
     function test_ClaimRewardWithDonationSliderPercents() public {
-        // Round 1: 10% (1000 bps) extra donation on 0.8 ether winner prize -> 0.08 extra donation, 0.72 player net
+        // Set targetUnits = 400 so 1 commit unlocks 100% of 1 ETH -> 0.65 Nature, 0.10 Platform, 0.25 Winner
+        arena.sponsorRound{value: 1 ether}(1, "Monad Blitz", 6500, 400);
+        // Total pool = 2 ETH -> 1.30 Nature, 0.20 Platform, 0.50 Winner (1 player -> 0.50)
         vm.prank(alice);
         arena.commitCleanup(0, 400, "Alice");
         arena.finalizeRound();
@@ -379,17 +446,17 @@ contract PatchZeroArenaTest is Test {
         uint256 aBefore1 = alice.balance;
         vm.prank(alice);
         (uint256 net1, uint256 extra1) = arena.claimRewardWithDonation(1, 1000);
-        assertEq(extra1, 0.08 ether);
-        assertEq(net1, 0.72 ether);
-        assertEq(treasury.balance - tBefore1, 0.08 ether);
-        assertEq(alice.balance - aBefore1, 0.72 ether);
-        assertEq(arena.totalVoluntaryDonationsWei(), 0.08 ether);
-        assertEq(arena.totalNatureFundWei(), 0.28 ether);
+        assertEq(extra1, 0.05 ether);
+        assertEq(net1, 0.45 ether);
+        assertEq(treasury.balance - tBefore1, 0.05 ether);
+        assertEq(alice.balance - aBefore1, 0.45 ether);
+        assertEq(arena.totalVoluntaryDonationsWei(), 0.05 ether);
+        assertEq(arena.totalNatureFundWei(), 1.35 ether);
 
-        // Round 2: 50% (5000 bps)
+        // Round 2: 50% (5000 bps) on 1 ETH pool -> 0.25 winner prize -> 0.125 extra / 0.125 net
         vm.deal(carol, 2 ether);
         vm.prank(carol);
-        arena.fundBounty{value: 1 ether}(2);
+        arena.sponsorRound{value: 1 ether}(2, "SponsorTwo", 6500, 400);
         vm.prank(bob);
         arena.commitCleanup(1, 400, "Bob");
         arena.finalizeRound();
@@ -398,14 +465,14 @@ contract PatchZeroArenaTest is Test {
         uint256 bBefore2 = bob.balance;
         vm.prank(bob);
         (uint256 net2, uint256 extra2) = arena.claimRewardWithDonation(2, 5000);
-        assertEq(extra2, 0.4 ether);
-        assertEq(net2, 0.4 ether);
-        assertEq(treasury.balance - tBefore2, 0.4 ether);
-        assertEq(bob.balance - bBefore2, 0.4 ether);
+        assertEq(extra2, 0.125 ether);
+        assertEq(net2, 0.125 ether);
+        assertEq(treasury.balance - tBefore2, 0.125 ether);
+        assertEq(bob.balance - bBefore2, 0.125 ether);
 
         // Round 3: 100% (10000 bps) & revert > 10000 bps
         vm.prank(carol);
-        arena.fundBounty{value: 1 ether}(3);
+        arena.sponsorRound{value: 1 ether}(3, "SponsorThree", 6500, 200);
         vm.prank(alice);
         arena.commitCleanup(2, 200, "Alice");
         arena.finalizeRound();
@@ -418,12 +485,12 @@ contract PatchZeroArenaTest is Test {
         uint256 aBefore3 = alice.balance;
         vm.prank(alice);
         (uint256 net3, uint256 extra3) = arena.claimRewardWithDonation(3, 10_000);
-        assertEq(extra3, 0.8 ether);
+        assertEq(extra3, 0.25 ether);
         assertEq(net3, 0);
-        assertEq(treasury.balance - tBefore3, 0.8 ether);
+        assertEq(treasury.balance - tBefore3, 0.25 ether);
         assertEq(alice.balance - aBefore3, 0);
-        assertEq(arena.totalVoluntaryDonationsWei(), 1.28 ether);
-        assertEq(arena.totalNatureFundWei(), 0.6 ether + 1.28 ether);
+        assertEq(arena.totalVoluntaryDonationsWei(), 0.425 ether);
+        assertEq(arena.totalNatureFundWei(), 1.3 ether + 0.65 ether + 0.65 ether + 0.425 ether);
     }
 
     function test_DirectVoluntaryDonateToNatureFund() public {
@@ -444,7 +511,7 @@ contract PatchZeroArenaTest is Test {
         assertEq(tid, 0);
         assertEq(arena.tokenCount(), 0);
 
-        (bool finalized,,,,,, , , , uint256 r1TokenId, address r1Mvp) = arena.roundSummaries(1);
+        (bool finalized,,,,,,,,, uint256 r1TokenId, address r1Mvp) = arena.roundSummaries(1);
         assertTrue(finalized);
         assertEq(r1TokenId, 0);
         assertEq(r1Mvp, address(0));
@@ -485,14 +552,19 @@ contract PatchZeroArenaTest is Test {
     }
 
     function test_ReentrancyBlockedOnPullClaim() public {
+        // Complete targetUnits (2000) so 100% of 1 ETH unlocks -> 0.65 Nature, 0.10 Platform, 0.25 Attacker
         ReentrantClaimer attacker = new ReentrantClaimer(arena);
         attacker.work(0, 400);
         attacker.work(0, 400);
-        arena.finalizeRound(); // 20% to treasury, 80% to attacker
+        attacker.work(1, 400);
+        attacker.work(1, 400);
+        attacker.work(2, 400);
+        arena.finalizeRound();
 
         attacker.attack(1);
-        assertEq(address(attacker).balance, 0.8 ether);
-        assertEq(treasury.balance, 0.2 ether);
+        assertEq(address(attacker).balance, 0.25 ether);
+        assertEq(treasury.balance, 0.65 ether);
+        assertEq(platform.balance, 0.10 ether);
         assertEq(address(arena).balance, 0);
     }
 
@@ -571,24 +643,32 @@ contract PatchZeroArenaTest is Test {
     }
 
     function test_MultipleRoundsCumulativeAndClaimIsolation() public {
+        // Clean 2000 units in Round 1 so 100% of 1 ETH unlocks (0.65 Nature, 0.10 Platform, 0.25 Alice)
         vm.prank(alice);
         arena.commitCleanup(10, 400, "Alice");
         vm.prank(alice);
         arena.commitCleanup(10, 400, "Alice");
-        arena.finalizeRound(); // Round 1 finalized with 1 ETH pool -> 0.2 ETH treasury, 0.8 ETH Alice
+        vm.prank(alice);
+        arena.commitCleanup(11, 400, "Alice");
+        vm.prank(alice);
+        arena.commitCleanup(11, 400, "Alice");
+        vm.prank(alice);
+        arena.commitCleanup(12, 400, "Alice");
+        arena.finalizeRound();
 
         vm.deal(bob, 1 ether);
         vm.prank(bob);
-        arena.fundBounty{value: 0.4 ether}(2);
+        arena.sponsorRound{value: 0.4 ether}(2, "BobSponsor", 6500, 400);
         vm.prank(bob);
         arena.commitCleanup(10, 400, "Bob");
-        arena.finalizeRound(); // Round 2 finalized with 0.4 ETH pool -> 0.08 ETH treasury, 0.32 ETH Bob
+        arena.finalizeRound(); // Round 2 finalized with 0.4 ETH pool -> 0.26 Nature, 0.04 Platform, 0.10 Bob
 
-        assertEq(arena.claimableOf(1, alice), 0.8 ether);
+        assertEq(arena.claimableOf(1, alice), 0.25 ether);
         assertEq(arena.claimableOf(2, alice), 0);
-        assertEq(arena.claimableOf(2, bob), 0.32 ether);
-        assertEq(arena.totalReservedRewardsWei(), 1.12 ether);
-        assertEq(treasury.balance, 0.28 ether);
+        assertEq(arena.claimableOf(2, bob), 0.10 ether);
+        assertEq(arena.totalReservedRewardsWei(), 0.35 ether);
+        assertEq(treasury.balance, 0.91 ether);
+        assertEq(platform.balance, 0.14 ether);
 
         vm.prank(alice);
         arena.claimReward(1);
@@ -596,6 +676,81 @@ contract PatchZeroArenaTest is Test {
         arena.claimReward(2);
         assertEq(arena.totalReservedRewardsWei(), 0);
         assertEq(address(arena).balance, 0);
+    }
+
+    function test_ProportionalUnlockAndRollover() public {
+        // Pool = 1 ETH, targetUnits = 2000, clean only 1000 units (50%)
+        vm.prank(alice);
+        arena.commitCleanup(0, 400, "Alice");
+        vm.prank(alice);
+        arena.commitCleanup(0, 400, "Alice");
+        vm.prank(alice);
+        arena.commitCleanup(1, 200, "Alice");
+
+        arena.finalizeRound();
+
+        // 50% (0.5 ETH) unlocked -> 0.325 Nature, 0.05 Platform, 0.125 Alice; 0.5 ETH rolls over to Round 2
+        assertEq(treasury.balance, 0.325 ether);
+        assertEq(platform.balance, 0.05 ether);
+        assertEq(arena.claimableOf(1, alice), 0.125 ether);
+
+        PatchZeroArena.ArenaSnapshot memory snap = arena.getArenaSnapshot();
+        PatchZeroArena.SponsorSnapshot memory spSnap = arena.getSponsorSnapshot();
+        assertEq(snap.currentRound, 2);
+        assertEq(snap.bountyWei, 0.5 ether);
+        assertEq(spSnap.topSponsorName, "Monad Blitz");
+        assertEq(address(arena).balance, 0.625 ether); // 0.125 reserved + 0.5 rollover
+    }
+
+    function test_TopSponsorTakeoverAndCumulativeBidding() public {
+        vm.deal(alice, 5 ether);
+        vm.deal(bob, 5 ether);
+        vm.deal(carol, 5 ether);
+
+        // Initial top sponsor is deployer with 1 ether ("Monad Blitz").
+        // Small non-top sponsor cannot hijack tower or overwrite natureFundBps / targetUnits.
+        vm.prank(carol);
+        arena.sponsorRound{value: 0.2 ether}(1, "SmallSponsor", 8500, 100);
+        assertEq(arena.roundTopSponsorName(1), "Monad Blitz");
+        assertEq(arena.getSponsorSnapshot().natureFundBps, 6500);
+        assertEq(arena.getSponsorSnapshot().targetUnits, 2000);
+
+        // Bob bids 1.5 ether -> overtakes deployer (1.0 ether) & claims central tower!
+        vm.prank(bob);
+        arena.sponsorRound{value: 1.5 ether}(1, "Brand B", 7500, 1200);
+        PatchZeroArena.SponsorSnapshot memory spB = arena.getSponsorSnapshot();
+        assertEq(spB.topSponsor, bob);
+        assertEq(spB.topSponsorWei, 1.5 ether);
+        assertEq(spB.topSponsorName, "Brand B");
+        assertEq(spB.natureFundBps, 7500);
+        assertEq(spB.targetUnits, 1200);
+
+        // Alice bids 1.0 then +0.6 (cumulative 1.6 > 1.5) -> reclaims central tower!
+        vm.prank(alice);
+        arena.sponsorRound{value: 1.0 ether}(1, "Brand A", 0, 0);
+        assertEq(arena.roundTopSponsorName(1), "Brand B"); // still 1.0 < 1.5
+
+        vm.prank(alice);
+        arena.sponsorRound{value: 0.6 ether}(1, "", 0, 0); // remembers Alice's "Brand A" label!
+        PatchZeroArena.SponsorSnapshot memory spA = arena.getSponsorSnapshot();
+        assertEq(spA.topSponsor, alice);
+        assertEq(spA.topSponsorWei, 1.6 ether);
+        assertEq(spA.topSponsorName, "Brand A");
+    }
+
+    function test_CannotSetNatureBpsOutsideRangeOrLongName() public {
+        vm.deal(alice, 3 ether);
+        vm.prank(alice);
+        vm.expectRevert(abi.encodeWithSelector(PatchZeroArena.InvalidNatureBps.selector, 4999));
+        arena.sponsorRound{value: 1.5 ether}(1, "BadLow", 4999, 1000);
+
+        vm.prank(alice);
+        vm.expectRevert(abi.encodeWithSelector(PatchZeroArena.InvalidNatureBps.selector, 9001));
+        arena.sponsorRound{value: 1.5 ether}(1, "BadHigh", 9001, 1000);
+
+        vm.prank(alice);
+        vm.expectRevert(abi.encodeWithSelector(PatchZeroArena.SponsorNameTooLong.selector, 25, 24));
+        arena.sponsorRound{value: 1.5 ether}(1, "1234567890123456789012345", 6500, 1000);
     }
 
     function test_NothingToClaimRevertsCleanly() public {
@@ -611,7 +766,7 @@ contract PatchZeroArenaTest is Test {
         vm.expectRevert(abi.encodeWithSelector(PatchZeroArena.RoundNotFinalized.selector, 2));
         arena.claimReward(2);
 
-        PatchZeroArena emptyArena = new PatchZeroArena(treasury);
+        PatchZeroArena emptyArena = new PatchZeroArena(treasury, platform, "ZeroPool", 2000);
         vm.prank(alice);
         emptyArena.commitCleanup(0, 50, "Alice");
         vm.roll(block.number + emptyArena.ROUND_BLOCKS() + 1);
@@ -628,9 +783,10 @@ contract PatchZeroArenaInvariantTest is Test {
     PatchZeroArena internal arena;
     PatchZeroArenaHandler internal handler;
     address internal treasury = address(0x6e01000000000000000000000000000000000001);
+    address internal platform = address(0x70a1000000000000000000000000000000000002);
 
     function setUp() public {
-        arena = new PatchZeroArena{value: 1 ether}(treasury);
+        arena = new PatchZeroArena{value: 1 ether}(treasury, platform, "Monad Blitz", 2000);
         handler = new PatchZeroArenaHandler(arena);
         targetContract(address(handler));
     }

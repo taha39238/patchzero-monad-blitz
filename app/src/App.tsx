@@ -12,7 +12,12 @@ type AppRoute = "landing" | "stage" | "play";
 
 function parseRoute(pathname: string): AppRoute {
   if (pathname.startsWith("/stage") || pathname.startsWith("/host")) return "stage";
-  if (pathname.startsWith("/play") || pathname.startsWith("/join") || pathname.startsWith("/tip")) {
+  if (
+    pathname.startsWith("/play") ||
+    pathname.startsWith("/join") ||
+    pathname.startsWith("/tip") ||
+    pathname.startsWith("/sponsor")
+  ) {
     return "play";
   }
   return "landing";
